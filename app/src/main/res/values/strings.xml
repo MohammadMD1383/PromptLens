@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">PromptLens</string>
+    <string name="nav_reports">گزارش‌ها</string>
+    <string name="nav_capture">ضبط جدید</string>
+    <string name="nav_models">مدل و تنظیمات</string>
+    <string name="hero_title">گزارش باگ و فیچر، مستقیم آماده پرامپت</string>
+    <string name="hero_subtitle">همزمان صحبت کنید و عکس بگیرید؛ هر عکس دقیقاً وسط متن با تگ [Image #N] لینک می‌شود.</string>
+    <string name="start_capture_cta">شروع ضبط دوربین + صدا</string>
+    <string name="filter_all">همه</string>
+    <string name="filter_bug">باگ</string>
+    <string name="filter_feature">فیچر</string>
+    <string name="search_reports_hint">جستجو در عنوان، متن یا ماژول…</string>
+    <string name="empty_reports_title">هنوز گزارشی ثبت نشده</string>
+    <string name="empty_reports_body">دکمه ضبط را بزنید، دوربین را سمت صفحه بگیرید و توضیح دهید. هر جا عکس بگیرید، دقیقاً همان‌جا داخل متن ارجاع داده می‌شود.</string>
+    <string name="camera_permission_title">دسترسی دوربین و میکروفون</string>
+    <string name="camera_permission_desc">برای ضبط همزمان صدا و گرفتن اسکرین‌شات/عکس لحظه‌ای حین گزارش، دسترسی دوربین و میکروفون لازم است.</string>
+    <string name="grant_permissions">اعطای دسترسی</string>
+    <string name="capture_photo_cd">گرفتن عکس و درج رفرنس داخل متن</string>
+    <string name="attach_gallery_cd">افزودن اسکرین‌شات از گالری</string>
+    <string name="finish_report">پایان و ساخت پرامپت</string>
+    <string name="copy_prompt">کپی پرامپت</string>
+    <string name="share_bundle">اشتراک‌گذاری متن + عکس</string>
+    <string name="export_zip">خروجی ZIP برای CLI</string>
+    <string name="prompt_copied">پرامپت آماده در کلیپ‌بورد کپی شد</string>
+</resources>

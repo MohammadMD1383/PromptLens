@@ -1,0 +1,6 @@
+{
+  "name": "PromptLens",
+  "description": "Voice-and-camera bug report and feature request recorder with inline photo references and Shenava Rizeh Persian/English ASR, exporting clean prompts for Claude Code and Antigravity CLI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
