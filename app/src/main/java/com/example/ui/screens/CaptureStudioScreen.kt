@@ -52,9 +52,8 @@ import androidx.compose.material.icons.outlined.Cameraswitch
 import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.Keyboard
+import android.os.Build
 import androidx.compose.material.icons.outlined.Lightbulb
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -65,6 +64,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -100,11 +100,9 @@ import com.example.data.local.AsrLanguageMode
 import com.example.data.local.ReportType
 import com.example.export.AgentPromptFormatter
 import com.example.ui.PromptLensViewModel
-import com.example.ui.components.ExpressiveShutterButton
+import com.example.ui.components.CaptureShutterMicDock
 import com.example.ui.components.ExpressiveWaveformCanvas
 import com.example.ui.components.InlineTranscriptView
-import android.os.Build
-import androidx.compose.material3.dynamicDarkColorScheme
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.RecorderCrimson
 import com.example.ui.theme.SoftSageAccent
@@ -115,6 +113,7 @@ import com.example.ui.theme.WarmGreenOnContainerDark
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.Executors
 
 @Composable
 fun CaptureStudioScreen(
@@ -156,6 +155,8 @@ fun CaptureStudioScreen(
         )
     }
 
+    var pendingManualMicStart by remember { mutableStateOf(false) }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
@@ -165,8 +166,12 @@ fun CaptureStudioScreen(
         hasAudioPermission = results[Manifest.permission.RECORD_AUDIO] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        if (hasAudioPermission && prefs.autoStartRecording) {
+        // Only start recording if the user explicitly tapped the microphone button.
+        if (hasAudioPermission && pendingManualMicStart) {
+            pendingManualMicStart = false
             viewModel.startVoiceRecordingIfNeeded(true)
+        } else {
+            pendingManualMicStart = false
         }
     }
 
@@ -184,30 +189,32 @@ fun CaptureStudioScreen(
     var zoomRatio by remember { mutableFloatStateOf(1f) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var showShutterFlash by remember { mutableStateOf(false) }
     var showManualInput by remember { mutableStateOf(false) }
     var manualDraft by remember { mutableStateOf("") }
     var cameraError by remember { mutableStateOf<String?>(null) }
 
+    val captureExecutor = remember { Executors.newSingleThreadExecutor() }
+
     val flashAlpha by animateFloatAsState(
-        targetValue = if (showShutterFlash) 0.65f else 0f,
-        animationSpec = tween(130),
+        targetValue = if (showShutterFlash) 0.55f else 0f,
+        animationSpec = tween(110),
         label = "shutter_flash"
     )
 
+    // Strictly manual mic: only request missing permissions on entry; NEVER auto-start recording.
     LaunchedEffect(Unit) {
         if (!hasCameraPermission || !hasAudioPermission) {
             permissionLauncher.launch(
                 arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
             )
-        } else if (prefs.autoStartRecording) {
-            viewModel.startVoiceRecordingIfNeeded(true)
         }
     }
 
     LaunchedEffect(showShutterFlash) {
         if (showShutterFlash) {
-            delay(120L)
+            delay(110L)
             showShutterFlash = false
         }
     }
@@ -217,6 +224,7 @@ fun CaptureStudioScreen(
             if (voiceState.isListening) {
                 viewModel.toggleVoiceRecording(hasAudioPermission)
             }
+            captureExecutor.shutdown()
         }
     }
 
@@ -227,30 +235,62 @@ fun CaptureStudioScreen(
 
     fun triggerCapturePhoto() {
         val capture = imageCapture
-        if (capture == null) {
+        val activePreview = previewViewRef
+        if (capture == null && activePreview == null) {
             photoPickerLauncher.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
             )
             return
         }
+
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         showShutterFlash = true
-        val (tokenIndex, photoFile) = viewModel.prepareNextPhotoFile()
-        val outputOptions = ImageCapture.OutputFileOptions.Builder(photoFile).build()
-        capture.takePicture(
-            outputOptions,
-            ContextCompat.getMainExecutor(context),
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    viewModel.onPhotoCaptured(tokenIndex, photoFile)
-                }
 
-                override fun onError(exception: ImageCaptureException) {
-                    Log.e("CaptureStudio", "Photo capture failed", exception)
-                    viewModel.onPhotoCaptureFailed()
-                }
+        // Synchronously anchor [Image #N] right at the user's exact spoken word (0ms wait).
+        val slot = viewModel.reserveInstantPhotoSlot()
+
+        // While the microphone is actively listening, grab the live viewfinder frame directly so
+        // capture is instantaneous (~15ms), completely silent (zero camera shutter click into the mic),
+        // and never waits for or interrupts SpeechRecognizer.
+        if (voiceState.isListening) {
+            val frameBitmap = activePreview?.bitmap
+            if (frameBitmap != null) {
+                viewModel.saveBitmapForSlot(slot, frameBitmap)
+                return
             }
-        )
+        }
+
+        if (capture != null) {
+            val outputOptions = ImageCapture.OutputFileOptions.Builder(slot.file).build()
+            capture.takePicture(
+                outputOptions,
+                captureExecutor,
+                object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                        viewModel.completePhotoSlot(slot)
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        Log.w("CaptureStudio", "ImageCapture failed; falling back to viewfinder frame", exception)
+                        ContextCompat.getMainExecutor(context).execute {
+                            val fallbackBitmap = activePreview?.bitmap
+                            if (fallbackBitmap != null) {
+                                viewModel.saveBitmapForSlot(slot, fallbackBitmap)
+                            } else {
+                                viewModel.failPhotoSlot(slot.tokenIndex)
+                            }
+                        }
+                    }
+                }
+            )
+        } else {
+            val fallbackBitmap = activePreview?.bitmap
+            if (fallbackBitmap != null) {
+                viewModel.saveBitmapForSlot(slot, fallbackBitmap)
+            } else {
+                viewModel.failPhotoSlot(slot.tokenIndex)
+            }
+        }
     }
 
     Box(
@@ -265,7 +305,7 @@ fun CaptureStudioScreen(
                 PreviewView(context).apply {
                     implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                     scaleType = PreviewView.ScaleType.FILL_CENTER
-                }
+                }.also { previewViewRef = it }
             }
 
             DisposableEffect(lensFacing, lifecycleOwner) {
@@ -659,8 +699,14 @@ fun CaptureStudioScreen(
                         }
                     }
 
+                    val livePartialDelta = remember(voiceState.partialText, session.consumedPartialPrefix) {
+                        PromptLensViewModel.extractUnconsumedPartial(
+                            fullText = voiceState.partialText,
+                            consumedPrefix = session.consumedPartialPrefix
+                        )
+                    }
                     val transcriptScroll = rememberScrollState()
-                    LaunchedEffect(session.transcriptText, voiceState.partialText) {
+                    LaunchedEffect(session.transcriptText, livePartialDelta) {
                         transcriptScroll.animateScrollTo(transcriptScroll.maxValue)
                     }
 
@@ -670,16 +716,16 @@ fun CaptureStudioScreen(
                             .heightIn(min = 38.dp, max = 96.dp)
                             .verticalScroll(transcriptScroll)
                     ) {
-                        if (session.transcriptText.isBlank() && voiceState.partialText.isBlank()) {
+                        if (session.transcriptText.isBlank() && livePartialDelta.isBlank()) {
                             Text(
-                                text = "صحبت کنید؛ با هر بار زدن شاتر، [Image #1] دقیقاً وسط متن درج می‌شود.",
+                                text = "برای ضبط صدا میکروفون را بزنید؛ هر لحظه وسط صحبت می‌توانید شاتر را بزنید.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.65f)
+                                color = Color.White.copy(alpha = 0.68f)
                             )
                         } else {
                             InlineTranscriptView(
                                 transcriptWithTokens = session.transcriptText,
-                                partialText = voiceState.partialText,
+                                partialText = livePartialDelta,
                                 textColor = Color.White,
                                 tokenContainerColor = studioAccentContainer,
                                 tokenContentColor = studioOnAccentContainer
@@ -802,71 +848,53 @@ fun CaptureStudioScreen(
                 }
             }
 
-            // Pixel Camera Bottom Bar
+            // Minimalist Bottom Bar matching reference: Gallery | Unified [Shutter + Mic] Pill | Prompt Done
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 2.dp),
+                    .padding(top = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    color = StudioScrim,
+                    shape = CircleShape,
+                    modifier = Modifier.size(48.dp)
                 ) {
-                    Surface(
-                        color = StudioScrim,
-                        shape = CircleShape,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        IconButton(
-                            onClick = {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            modifier = Modifier.testTag("studio_gallery_picker_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.PhotoLibrary,
-                                contentDescription = stringResource(R.string.attach_gallery_cd),
-                                tint = Color.White,
-                                modifier = Modifier.size(21.dp)
+                    IconButton(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
-                        }
-                    }
-
-                    Surface(
-                        color = if (voiceState.isListening) studioAccentContainer else StudioScrim,
-                        shape = CircleShape,
-                        modifier = Modifier.size(48.dp)
+                        },
+                        modifier = Modifier.testTag("studio_gallery_picker_btn")
                     ) {
-                        IconButton(
-                            onClick = {
-                                if (!hasAudioPermission) {
-                                    permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-                                } else {
-                                    viewModel.toggleVoiceRecording(true)
-                                }
-                            },
-                            modifier = Modifier.testTag("studio_mic_toggle_btn")
-                        ) {
-                            Icon(
-                                imageVector = if (voiceState.isListening) Icons.Outlined.Mic else Icons.Outlined.MicOff,
-                                contentDescription = if (voiceState.isListening) "توقف موقت میکروفون" else "ادامه ضبط صدا",
-                                tint = if (voiceState.isListening) studioOnAccentContainer else Color.White.copy(alpha = 0.72f),
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Outlined.PhotoLibrary,
+                            contentDescription = stringResource(R.string.attach_gallery_cd),
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp)
+                        )
                     }
                 }
 
-                ExpressiveShutterButton(
+                CaptureShutterMicDock(
                     isRecording = voiceState.isListening,
                     isCapturing = session.isCapturingPhoto,
-                    photoCount = session.photos.size,
-                    onClick = { triggerCapturePhoto() },
-                    contentDesc = stringResource(R.string.capture_photo_cd)
+                    photoCount = session.totalPhotoBadgeCount,
+                    audioAmplitude = voiceState.amplitude,
+                    onCaptureClick = { triggerCapturePhoto() },
+                    onMicToggleClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (!hasAudioPermission) {
+                            pendingManualMicStart = true
+                            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                        } else {
+                            viewModel.toggleVoiceRecording(true)
+                        }
+                    },
+                    captureContentDesc = stringResource(R.string.capture_photo_cd),
+                    micContentDesc = if (voiceState.isListening) "توقف میکروفون" else "شروع ضبط صدا"
                 )
 
                 Button(
@@ -876,7 +904,7 @@ fun CaptureStudioScreen(
                             onSessionFinished(savedId)
                         }
                     },
-                    shape = RoundedCornerShape(22.dp),
+                    shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = studioAccent,
                         contentColor = studioOnAccent

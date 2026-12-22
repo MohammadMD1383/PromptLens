@@ -45,7 +45,8 @@ data class VoiceEngineState(
 
 class LiveVoiceRecorderEngine(
     private val context: Context,
-    private val onFinalSegment: (String) -> Unit
+    private val onFinalSegment: (String) -> Unit,
+    private val onUtteranceEnded: () -> Unit = {}
 ) {
     companion object {
         private const val TAG = "LiveVoiceEngine"
@@ -55,9 +56,10 @@ class LiveVoiceRecorderEngine(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
     private var activeLanguage: AsrLanguageMode = AsrLanguageMode.BILINGUAL
-    private var shouldContinue = false
+    private var isActiveSession = false
     private var activeWavFile: File? = null
     private var wavJob: Job? = null
+    private var lastSubmittedUtterance: String = ""
 
     private val _state = MutableStateFlow(
         VoiceEngineState(
@@ -74,7 +76,8 @@ class LiveVoiceRecorderEngine(
     ) {
         activeLanguage = languageMode
         activeWavFile = wavOutputFile
-        shouldContinue = true
+        isActiveSession = true
+        lastSubmittedUtterance = ""
 
         val canUseLiveSpeech = SpeechRecognizer.isRecognitionAvailable(context)
         val effectiveMode = if (preferredMode == VoiceCaptureMode.LIVE_SPEECH_ASR && canUseLiveSpeech) {
@@ -86,10 +89,11 @@ class LiveVoiceRecorderEngine(
         _state.value = _state.value.copy(
             isListening = true,
             captureMode = effectiveMode,
+            partialText = "",
             recognizerAvailable = canUseLiveSpeech,
             statusNote = when (effectiveMode) {
                 VoiceCaptureMode.LIVE_SPEECH_ASR -> "در حال شنیدن زنده (${languageMode.shortCode})…"
-                VoiceCaptureMode.RAW_WAV_16KHZ -> "ضبط WAV 16kHz برای پردازش محلی شنوا ریزه"
+                VoiceCaptureMode.RAW_WAV_16KHZ -> "ضبط WAV 16kHz"
             }
         )
 
@@ -104,15 +108,22 @@ class LiveVoiceRecorderEngine(
         activeLanguage = languageMode
         if (_state.value.isListening && _state.value.captureMode == VoiceCaptureMode.LIVE_SPEECH_ASR) {
             mainHandler.post {
+                flushPartialBeforeStopping()
                 stopSpeechRecognizerOnly()
-                startSpeechRecognizerInternal()
+                if (isActiveSession) {
+                    startSpeechRecognizerInternal()
+                }
             }
         }
     }
 
     fun stop() {
-        shouldContinue = false
+        val wasListening = isActiveSession || _state.value.isListening
+        isActiveSession = false
         mainHandler.removeCallbacksAndMessages(null)
+        if (wasListening) {
+            flushPartialBeforeStopping()
+        }
         mainHandler.post { stopSpeechRecognizerOnly() }
         wavJob?.cancel()
         wavJob = null
@@ -120,16 +131,40 @@ class LiveVoiceRecorderEngine(
             isListening = false,
             partialText = "",
             amplitude = 0f,
-            statusNote = "متوقف شد"
+            statusNote = "میکروفون خاموش"
         )
+        if (wasListening) {
+            onUtteranceEnded()
+        }
     }
 
     fun release() {
         stop()
     }
 
+    private fun flushPartialBeforeStopping() {
+        val partial = _state.value.partialText.trim()
+        if (partial.isNotEmpty() && partial != lastSubmittedUtterance) {
+            lastSubmittedUtterance = partial
+            onFinalSegment(partial)
+        }
+    }
+
+    private fun finishSpeechSessionManually(statusNote: String) {
+        isActiveSession = false
+        mainHandler.removeCallbacksAndMessages(null)
+        stopSpeechRecognizerOnly()
+        _state.value = _state.value.copy(
+            isListening = false,
+            partialText = "",
+            amplitude = 0f,
+            statusNote = statusNote
+        )
+        onUtteranceEnded()
+    }
+
     private fun startSpeechRecognizerInternal() {
-        if (!shouldContinue) return
+        if (!isActiveSession) return
         try {
             stopSpeechRecognizerOnly()
             val recognizer = if (
@@ -145,6 +180,7 @@ class LiveVoiceRecorderEngine(
 
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
+                    if (!isActiveSession) return
                     _state.value = _state.value.copy(
                         isListening = true,
                         statusNote = "در حال شنیدن (${activeLanguage.shortCode})…"
@@ -154,6 +190,7 @@ class LiveVoiceRecorderEngine(
                 override fun onBeginningOfSpeech() = Unit
 
                 override fun onRmsChanged(rmsdB: Float) {
+                    if (!isActiveSession) return
                     val normalized = ((rmsdB + 2f) / 12f).coerceIn(0.05f, 1f)
                     _state.value = _state.value.copy(amplitude = normalized)
                 }
@@ -165,49 +202,42 @@ class LiveVoiceRecorderEngine(
                 }
 
                 override fun onError(error: Int) {
+                    if (!isActiveSession) return
                     val partial = _state.value.partialText.trim()
-                    if (partial.isNotEmpty()) {
+                    if (partial.isNotEmpty() && partial != lastSubmittedUtterance) {
+                        lastSubmittedUtterance = partial
                         onFinalSegment(partial)
                     }
-                    _state.value = _state.value.copy(partialText = "", amplitude = 0.05f)
-                    if (!shouldContinue) return
-
-                    when (error) {
+                    // Never auto-restart on silence, ambient noise, or recognizer timeouts:
+                    // stop cleanly so the device never enters an endless ding-ding beep loop.
+                    val note = when (error) {
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "دسترسی میکروفون لازم است"
                         SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                            scheduleRestart(220L)
-                        }
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                            shouldContinue = false
-                            _state.value = _state.value.copy(
-                                isListening = false,
-                                statusNote = "دسترسی میکروفون لازم است"
-                            )
-                        }
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "برای ادامه ضبط دوباره میکروفون را بزنید"
                         else -> {
-                            Log.w(TAG, "SpeechRecognizer error=$error; restarting cleanly")
-                            _state.value = _state.value.copy(
-                                statusNote = "اتصال مجدد میکروفون…"
-                            )
-                            scheduleRestart(500L)
+                            Log.w(TAG, "SpeechRecognizer stopped with error=$error")
+                            "ضبط متوقف شد — برای ادامه میکروفون را بزنید"
                         }
                     }
+                    finishSpeechSessionManually(note)
                 }
 
                 override fun onResults(results: Bundle?) {
+                    if (!isActiveSession) return
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val best = matches?.firstOrNull()?.trim().orEmpty()
-                    if (best.isNotEmpty()) {
+                    if (best.isNotEmpty() && best != lastSubmittedUtterance) {
+                        lastSubmittedUtterance = best
                         onFinalSegment(best)
+                    } else {
+                        flushPartialBeforeStopping()
                     }
-                    _state.value = _state.value.copy(partialText = "", amplitude = 0.08f)
-                    if (shouldContinue) {
-                        scheduleRestart(150L)
-                    }
+                    // Stop cleanly after the utterance completes; user manually taps mic to resume.
+                    finishSpeechSessionManually("متوقف شد — برای ادامه میکروفون را بزنید")
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
+                    if (!isActiveSession) return
                     val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val partial = matches?.firstOrNull()?.trim().orEmpty()
                     if (partial.isNotEmpty()) {
@@ -227,31 +257,19 @@ class LiveVoiceRecorderEngine(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, activeLanguage.localeTag)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 20_000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 6_000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5_000L)
             }
             recognizer.startListening(intent)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start SpeechRecognizer", e)
-            _state.value = _state.value.copy(
-                isListening = false,
-                statusNote = "موتور تشخیص گفتار در دسترس نیست — می‌توانید متن را دستی هم وارد کنید"
-            )
+            finishSpeechSessionManually("موتور تشخیص گفتار در دسترس نیست")
         }
-    }
-
-    private fun scheduleRestart(delayMs: Long) {
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.postDelayed({
-            if (shouldContinue) {
-                startSpeechRecognizerInternal()
-            }
-        }, delayMs)
     }
 
     private fun stopSpeechRecognizerOnly() {
         runCatching {
-            speechRecognizer?.stopListening()
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
         }
@@ -304,7 +322,7 @@ class LiveVoiceRecorderEngine(
                     val byteBuffer = ByteArray(pcmBuffer.size * 2)
                     recorder.startRecording()
 
-                    while (isActive && shouldContinue) {
+                    while (isActive && isActiveSession) {
                         val readSamples = recorder.read(pcmBuffer, 0, pcmBuffer.size)
                         if (readSamples > 0) {
                             var sumSq = 0.0

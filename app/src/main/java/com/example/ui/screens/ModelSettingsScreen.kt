@@ -245,14 +245,6 @@ fun ModelSettingsScreen(
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
                         SettingSwitchRow(
-                            title = "ضبط خودکار صدا هنگام باز شدن دوربین",
-                            subtitle = "به‌محض ورود به دوربین، میکروفون فعال می‌شود",
-                            checked = preferences.autoStartRecording,
-                            onCheckedChange = onSetAutoStartRecording,
-                            tag = "switch_auto_record"
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                        SettingSwitchRow(
                             title = "اصلاح نیم‌فاصله فارسی",
                             subtitle = "تنظیم خودکار نیم‌فاصله و فاصله اطراف [Image #N]",
                             checked = preferences.normalizePersianHalfSpace,

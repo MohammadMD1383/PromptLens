@@ -17,7 +17,7 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 data class AppPreferences(
     val defaultAgent: TargetAgent = TargetAgent.CLAUDE_CODE,
     val defaultLanguage: AsrLanguageMode = AsrLanguageMode.BILINGUAL,
-    val autoStartRecording: Boolean = true,
+    val autoStartRecording: Boolean = false,
     val normalizePersianHalfSpace: Boolean = true,
     val includeAudioInZip: Boolean = true,
     val useDynamicColor: Boolean = true,
@@ -41,7 +41,7 @@ class PreferencesRepository(private val context: Context) {
         AppPreferences(
             defaultAgent = TargetAgent.fromRaw(prefs[Keys.DEFAULT_AGENT] ?: TargetAgent.CLAUDE_CODE.name),
             defaultLanguage = AsrLanguageMode.fromRaw(prefs[Keys.DEFAULT_LANGUAGE] ?: AsrLanguageMode.BILINGUAL.name),
-            autoStartRecording = prefs[Keys.AUTO_START_RECORDING] ?: true,
+            autoStartRecording = false,
             normalizePersianHalfSpace = prefs[Keys.NORMALIZE_PERSIAN] ?: true,
             includeAudioInZip = prefs[Keys.INCLUDE_AUDIO_IN_ZIP] ?: true,
             useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: true,

@@ -25,18 +25,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -47,6 +52,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -54,6 +60,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.export.AgentPromptFormatter
@@ -121,89 +128,164 @@ fun ExpressiveWaveformCanvas(
 }
 
 /**
- * Pixel Camera-inspired minimalist shutter button with subtle M3 Expressive shape morph on press.
+ * Unified Pixel-inspired capture pill housing the raised circular camera shutter button
+ * (with top-left photo counter badge) right next to the manual microphone toggle button.
  */
 @Composable
-fun ExpressiveShutterButton(
+fun CaptureShutterMicDock(
     isRecording: Boolean,
     isCapturing: Boolean,
     photoCount: Int,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    contentDesc: String
+    audioAmplitude: Float,
+    onCaptureClick: () -> Unit,
+    onMicToggleClick: () -> Unit,
+    captureContentDesc: String,
+    micContentDesc: String,
+    modifier: Modifier = Modifier
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
+    val shutterInteraction = remember { MutableInteractionSource() }
+    val shutterPressed by shutterInteraction.collectIsPressedAsState()
+    val micInteraction = remember { MutableInteractionSource() }
+    val micPressed by micInteraction.collectIsPressedAsState()
 
-    val innerCorner by animateDpAsState(
-        targetValue = if (isPressed || isCapturing) 18.dp else 32.dp,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
-        label = "shutter_morph"
-    )
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.92f else 1f,
+    val shutterScale by animateFloatAsState(
+        targetValue = if (shutterPressed) 0.91f else 1f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
         label = "shutter_scale"
     )
+    val shutterCorner by animateDpAsState(
+        targetValue = if (shutterPressed || isCapturing) 22.dp else 32.dp,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+        label = "shutter_morph"
+    )
 
-    Box(
-        modifier = modifier
-            .size(78.dp)
-            .testTag("capture_shutter_button")
-            .semantics { contentDescription = contentDesc },
-        contentAlignment = Alignment.Center
-    ) {
-        // Crisp Pixel Camera outer ring
-        Box(
-            modifier = Modifier
-                .size(76.dp)
-                .border(
-                    width = 3.dp,
-                    color = if (isRecording) Color.White else Color.White.copy(alpha = 0.65f),
-                    shape = CircleShape
-                )
-        )
+    val micScale by animateFloatAsState(
+        targetValue = if (micPressed) 0.92f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+        label = "mic_scale"
+    )
+    val micContainerColor by animateColorAsState(
+        targetValue = if (isRecording) RecorderCrimson else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "mic_bg"
+    )
+    val micIconTint by animateColorAsState(
+        targetValue = if (isRecording) Color.White else Color(0xFF1A1C19),
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "mic_tint"
+    )
+    val pulseScale by animateFloatAsState(
+        targetValue = if (isRecording) (1f + audioAmplitude.coerceIn(0f, 1f) * 0.12f) else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
+        label = "mic_pulse"
+    )
 
-        // Clean inner tactile shutter disc
+    // Keep visual left/right consistent with the reference pill: shutter on left, mic on right.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(
-            modifier = Modifier
-                .size(62.dp)
-                .scale(scale)
-                .clip(RoundedCornerShape(innerCorner))
-                .background(Color.White)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    role = Role.Button,
-                    onClick = onClick
-                ),
+            modifier = modifier,
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Outlined.PhotoCamera,
-                contentDescription = null,
-                tint = Color(0xFF1A1C19),
-                modifier = Modifier.size(26.dp)
-            )
-        }
-
-        // Subtle warm crimson recording indicator badge / count
-        if (photoCount > 0) {
             Surface(
-                color = RecorderCrimson,
-                contentColor = Color.White,
+                color = Color(0xFFE3E4E0),
                 shape = CircleShape,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .size(24.dp)
+                shadowElevation = 6.dp,
+                modifier = Modifier.height(74.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "$photoCount",
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp
-                    )
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Left: Raised pure-white circular Camera Shutter button
+                    Surface(
+                        color = Color.White,
+                        shape = RoundedCornerShape(shutterCorner),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .scale(shutterScale)
+                            .testTag("capture_shutter_button")
+                            .semantics { contentDescription = captureContentDesc }
+                            .clickable(
+                                interactionSource = shutterInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = onCaptureClick
+                            )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoCamera,
+                                contentDescription = null,
+                                tint = Color(0xFF1A1C19),
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+
+                    // Right: Manual Microphone toggle button inside the same pill
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .testTag("studio_mic_toggle_btn")
+                            .semantics { contentDescription = micContentDesc }
+                            .clickable(
+                                interactionSource = micInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = onMicToggleClick
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isRecording) {
+                            Box(
+                                modifier = Modifier
+                                    .size(60.dp)
+                                    .scale(pulseScale)
+                                    .clip(CircleShape)
+                                    .background(RecorderCrimson.copy(alpha = 0.22f))
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .scale(micScale)
+                                .clip(CircleShape)
+                                .background(micContainerColor),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isRecording) Icons.Outlined.Mic else Icons.Outlined.MicOff,
+                                contentDescription = null,
+                                tint = micIconTint,
+                                modifier = Modifier.size(25.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Top-left photo count badge anchored over the shutter circle
+            if (photoCount > 0) {
+                Surface(
+                    color = RecorderCrimson,
+                    contentColor = Color.White,
+                    shape = CircleShape,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset(x = (-2).dp, y = (-3).dp)
+                        .size(24.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "$photoCount",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
+                    }
                 }
             }
         }
