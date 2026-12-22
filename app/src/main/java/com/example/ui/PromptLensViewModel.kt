@@ -162,13 +162,21 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
         onFinalSegment = { finalSegment ->
             appendFinalUtteranceSegment(finalSegment)
         },
-        onUtteranceEnded = {
+        onUtteranceReset = {
+            _captureSession.update { it.copy(consumedPartialPrefix = "") }
+        },
+        onSessionStopped = {
             timerJob?.cancel()
             timerJob = null
-            _captureSession.update { it.copy(consumedPartialPrefix = "") }
         }
     )
     val voiceEngineState: StateFlow<VoiceEngineState> = voiceEngine.state
+
+    fun stopVoiceRecordingIfActive() {
+        if (voiceEngineState.value.isListening) {
+            stopRecordingAndTimer()
+        }
+    }
 
     fun observeReport(reportId: String): Flow<ReportWithPhotos?> =
         reportRepository.observeReport(reportId)
