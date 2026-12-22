@@ -53,33 +53,43 @@ sealed interface ModelDownloadState {
     data class Error(val modelId: String, val message: String) : ModelDownloadState
 }
 
+data class InstalledSherpaModelFiles(
+    val modelId: String,
+    val displayName: String,
+    val encoderPath: String,
+    val decoderPath: String,
+    val joinerPath: String,
+    val tokensPath: String,
+    val isStreamingPreferred: Boolean
+)
+
 class ShenavaModelManager(private val context: Context) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
     val catalog: List<AsrModelDescriptor> = listOf(
         AsrModelDescriptor(
             id = "Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx",
-            name = "Shenava Rizeh v1.6 (Sherpa-ONNX)",
-            subtitleFa = "مدل فاین‌تیون‌شده فارسی + انگلیسی بر پایه Zipformer2 با دقت بالا و حجم کم",
-            architecture = "Zipformer2 RNN-T · 60M · INT8",
+            name = "Shenava Rizeh v1.6 (Streaming)",
+            subtitleFa = "مدل استریمینگ فارسی + انگلیسی بر پایه Zipformer2 برای ضبط مداوم بدون بوق و قطع‌وصل",
+            architecture = "Zipformer2 RNN-T · Streaming · INT8",
             languages = "FA + EN",
-            approxSizeLabel = "~34 MB",
+            approxSizeLabel = "~70 MB",
             huggingFaceRepo = "Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx",
             sourceUrl = "https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx",
             isRecommended = true
         ),
         AsrModelDescriptor(
             id = "Reza2kn/Shenava-Rizeh-v1.5-sherpa-onnx",
-            name = "Shenava Rizeh v1.5 (TinyASR / ONNX)",
-            subtitleFa = "نسخه استریمینگ سبک برای تشخیص گفتار محاوره‌ای فارسی و اصطلاحات انگلیسی",
-            architecture = "Zipformer2 Transducer · 4-bit / INT8",
+            name = "Shenava Rizeh v1.5 (Sherpa-ONNX)",
+            subtitleFa = "نسخه سبک برای تشخیص گفتار محاوره‌ای فارسی و اصطلاحات انگلیسی",
+            architecture = "Zipformer2 Transducer · INT8",
             languages = "FA + EN",
-            approxSizeLabel = "~34 MB",
+            approxSizeLabel = "~70 MB",
             huggingFaceRepo = "Reza2kn/Shenava-Rizeh-v1.5-sherpa-onnx",
             sourceUrl = "https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.5-sherpa-onnx"
         ),
@@ -89,7 +99,7 @@ class ShenavaModelManager(private val context: Context) {
             subtitleFa = "نسخه FP16 با دقت بالاتر برای کلمات فنی انگلیسی در میانه جملات فارسی",
             architecture = "Zipformer2 RNN-T · FP16",
             languages = "FA + EN",
-            approxSizeLabel = "~65 MB",
+            approxSizeLabel = "~120 MB",
             huggingFaceRepo = "Reza2kn/Shenava-Rizeh-v1.6-ONNX-fp16",
             sourceUrl = "https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.6-ONNX-fp16"
         )
@@ -110,19 +120,82 @@ class ShenavaModelManager(private val context: Context) {
         return File(File(context.filesDir, "asr_models"), safeName)
     }
 
+    private fun collectModelFiles(dir: File): List<File> {
+        if (!dir.exists()) return emptyList()
+        return dir.walkTopDown()
+            .filter { it.isFile && it.length() > 0L && !it.name.endsWith(".part", ignoreCase = true) }
+            .toList()
+    }
+
+    fun resolveModelFiles(modelId: String): InstalledSherpaModelFiles? {
+        val descriptor = catalog.firstOrNull { it.id == modelId } ?: return null
+        val dir = modelDir(modelId)
+        val files = collectModelFiles(dir)
+        if (files.isEmpty()) return null
+
+        val tokensFile = files.firstOrNull { it.name.equals("tokens.txt", ignoreCase = true) } ?: return null
+
+        val onnxFiles = files.filter { it.name.endsWith(".onnx", ignoreCase = true) }
+        val streamingEncoder = onnxFiles.firstOrNull {
+            it.relativeTo(dir).path.contains("streaming", ignoreCase = true) &&
+                it.name.contains("encoder", ignoreCase = true) &&
+                it.name.contains("int8", ignoreCase = true)
+        } ?: onnxFiles.firstOrNull {
+            it.relativeTo(dir).path.contains("streaming", ignoreCase = true) &&
+                it.name.contains("encoder", ignoreCase = true)
+        }
+
+        val fallbackEncoder = onnxFiles.firstOrNull {
+            it.name.contains("encoder", ignoreCase = true) && it.name.contains("int8", ignoreCase = true)
+        } ?: onnxFiles.firstOrNull {
+            it.name.contains("encoder", ignoreCase = true)
+        }
+
+        val encoderFile = streamingEncoder ?: fallbackEncoder ?: return null
+
+        val decoderFile = onnxFiles.firstOrNull {
+            it.name.contains("decoder", ignoreCase = true) && it.name.contains("int8", ignoreCase = true)
+        } ?: onnxFiles.firstOrNull {
+            it.name.contains("decoder", ignoreCase = true)
+        } ?: return null
+
+        val joinerFile = onnxFiles.firstOrNull {
+            it.name.contains("joiner", ignoreCase = true) && it.name.contains("int8", ignoreCase = true)
+        } ?: onnxFiles.firstOrNull {
+            it.name.contains("joiner", ignoreCase = true)
+        } ?: return null
+
+        return InstalledSherpaModelFiles(
+            modelId = modelId,
+            displayName = descriptor.name,
+            encoderPath = encoderFile.absolutePath,
+            decoderPath = decoderFile.absolutePath,
+            joinerPath = joinerFile.absolutePath,
+            tokensPath = tokensFile.absolutePath,
+            isStreamingPreferred = streamingEncoder != null
+        )
+    }
+
+    fun resolveBestInstalledModel(preferredModelId: String): InstalledSherpaModelFiles? {
+        resolveModelFiles(preferredModelId)?.let { return it }
+        for (descriptor in catalog) {
+            resolveModelFiles(descriptor.id)?.let { return it }
+        }
+        return null
+    }
+
     fun refreshInstalledStatus() {
         val statuses = catalog.map { descriptor ->
             val dir = modelDir(descriptor.id)
-            val files = dir.listFiles()?.filter { it.isFile && it.length() > 0L }.orEmpty()
-            val hasTokens = files.any { it.name.equals("tokens.txt", ignoreCase = true) }
-            val hasWeights = files.any { it.name.endsWith(".onnx", ignoreCase = true) }
+            val files = collectModelFiles(dir)
+            val resolved = resolveModelFiles(descriptor.id)
             val tokensFile = files.firstOrNull { it.name.equals("tokens.txt", ignoreCase = true) }
             val tokenCount = runCatching {
                 tokensFile?.readLines()?.count { it.isNotBlank() } ?: 0
             }.getOrDefault(0)
             InstalledModelStatus(
                 descriptor = descriptor,
-                isInstalled = hasTokens && hasWeights,
+                isInstalled = resolved != null,
                 installedFilesCount = files.size,
                 totalSizeBytes = files.sumOf { it.length() },
                 vocabTokenCount = tokenCount
@@ -132,7 +205,7 @@ class ShenavaModelManager(private val context: Context) {
     }
 
     fun isModelInstalled(modelId: String): Boolean =
-        _installedModels.value.firstOrNull { it.descriptor.id == modelId }?.isInstalled == true
+        resolveModelFiles(modelId) != null
 
     suspend fun downloadModel(descriptor: AsrModelDescriptor) {
         withContext(Dispatchers.IO) {
@@ -161,8 +234,10 @@ class ShenavaModelManager(private val context: Context) {
                 fileList.forEachIndexed { idx, fileName ->
                     if (!isActive) throw CancellationException("Download cancelled")
                     val url = "https://huggingface.co/${descriptor.huggingFaceRepo}/resolve/main/$fileName"
-                    val outFile = File(targetDir, fileName.substringAfterLast("/"))
-                    val tempFile = File(targetDir, "${outFile.name}.part")
+                    // Preserve subdirectories like streaming/encoder.int8.onnx to avoid overwrites.
+                    val outFile = File(targetDir, fileName)
+                    outFile.parentFile?.mkdirs()
+                    val tempFile = File(outFile.parentFile, "${outFile.name}.part")
 
                     val req = Request.Builder()
                         .url(url)
@@ -179,7 +254,7 @@ class ShenavaModelManager(private val context: Context) {
 
                         body.byteStream().use { input ->
                             FileOutputStream(tempFile).use { output ->
-                                val buffer = ByteArray(16 * 1024)
+                                val buffer = ByteArray(32 * 1024)
                                 var read: Int
                                 var lastEmit = 0L
                                 while (input.read(buffer).also { read = it } != -1) {
@@ -194,7 +269,7 @@ class ShenavaModelManager(private val context: Context) {
                                         lastEmit = now
                                         _downloadState.value = ModelDownloadState.Downloading(
                                             modelId = descriptor.id,
-                                            currentFileName = outFile.name,
+                                            currentFileName = fileName,
                                             fileIndex = idx + 1,
                                             totalFiles = fileList.size,
                                             downloadedBytes = downloaded,
@@ -213,7 +288,7 @@ class ShenavaModelManager(private val context: Context) {
                 refreshInstalledStatus()
                 _downloadState.value = ModelDownloadState.Completed(
                     modelId = descriptor.id,
-                    message = "مدل ${descriptor.name} با موفقیت روی دستگاه ذخیره شد."
+                    message = "مدل ${descriptor.name} با موفقیت آماده اجرا شد."
                 )
             } catch (e: CancellationException) {
                 _downloadState.value = ModelDownloadState.Idle
@@ -249,14 +324,45 @@ class ShenavaModelManager(private val context: Context) {
                 }
             }
 
-            val tokens = allNames.filter { it.endsWith("tokens.txt", ignoreCase = true) }
-            val int8Onnx = allNames.filter {
-                it.endsWith(".onnx", ignoreCase = true) && it.contains("int8", ignoreCase = true)
-            }
-            val anyOnnx = allNames.filter { it.endsWith(".onnx", ignoreCase = true) }
-            val selectedWeights = if (int8Onnx.isNotEmpty()) int8Onnx else anyOnnx
+            val tokens = allNames.firstOrNull { it.equals("tokens.txt", ignoreCase = true) }
+                ?: allNames.firstOrNull { it.endsWith("/tokens.txt", ignoreCase = true) }
 
-            return (tokens + selectedWeights).distinct()
+            val onnxFiles = allNames.filter { it.endsWith(".onnx", ignoreCase = true) }
+
+            // Prefer cache-aware streaming INT8 encoder when available (real-time low-latency ASR).
+            val encoder = onnxFiles.firstOrNull {
+                it.startsWith("streaming/", ignoreCase = true) &&
+                    it.contains("encoder", ignoreCase = true) &&
+                    it.contains("int8", ignoreCase = true)
+            } ?: onnxFiles.firstOrNull {
+                it.startsWith("streaming/", ignoreCase = true) &&
+                    it.contains("encoder", ignoreCase = true) &&
+                    !it.contains("int4", ignoreCase = true)
+            } ?: onnxFiles.firstOrNull {
+                it.contains("encoder", ignoreCase = true) && it.contains("int8", ignoreCase = true)
+            } ?: onnxFiles.firstOrNull {
+                it.contains("encoder", ignoreCase = true) && !it.contains("int4", ignoreCase = true)
+            } ?: onnxFiles.firstOrNull {
+                it.contains("encoder", ignoreCase = true)
+            }
+
+            val decoder = onnxFiles.firstOrNull {
+                !it.contains("/") && it.contains("decoder", ignoreCase = true) && it.contains("int8", ignoreCase = true)
+            } ?: onnxFiles.firstOrNull {
+                it.contains("decoder", ignoreCase = true) && it.contains("int8", ignoreCase = true)
+            } ?: onnxFiles.firstOrNull {
+                it.contains("decoder", ignoreCase = true)
+            }
+
+            val joiner = onnxFiles.firstOrNull {
+                !it.contains("/") && it.contains("joiner", ignoreCase = true) && it.contains("int8", ignoreCase = true)
+            } ?: onnxFiles.firstOrNull {
+                it.contains("joiner", ignoreCase = true) && it.contains("int8", ignoreCase = true)
+            } ?: onnxFiles.firstOrNull {
+                it.contains("joiner", ignoreCase = true)
+            }
+
+            return listOfNotNull(tokens, encoder, decoder, joiner).distinct()
         }
     }
 

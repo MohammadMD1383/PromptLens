@@ -62,7 +62,7 @@ data class CaptureSessionState(
     val reportType: ReportType = ReportType.BUG,
     val priority: ReportPriority = ReportPriority.NORMAL,
     val languageMode: AsrLanguageMode = AsrLanguageMode.BILINGUAL,
-    val preferredVoiceMode: VoiceCaptureMode = VoiceCaptureMode.LIVE_SPEECH_ASR,
+    val preferredVoiceMode: VoiceCaptureMode = VoiceCaptureMode.SHENAVA_STREAMING,
     val transcriptText: String = "",
     val consumedPartialPrefix: String = "",
     val photos: List<SessionPhotoDraft> = emptyList(),
@@ -191,7 +191,7 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
             reportType = ReportType.BUG,
             priority = ReportPriority.NORMAL,
             languageMode = prefs.defaultLanguage,
-            preferredVoiceMode = VoiceCaptureMode.LIVE_SPEECH_ASR,
+            preferredVoiceMode = VoiceCaptureMode.SHENAVA_STREAMING,
             transcriptText = "",
             consumedPartialPrefix = "",
             photos = emptyList(),
@@ -208,8 +208,11 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
         if (voiceEngineState.value.isListening) return
         _captureSession.update { it.copy(consumedPartialPrefix = "") }
         val session = _captureSession.value
+        val prefs = preferences.value
+        val modelFiles = modelManager.resolveBestInstalledModel(prefs.selectedModelId)
         val wavFile = if (session.preferredVoiceMode == VoiceCaptureMode.RAW_WAV_16KHZ ||
-            !voiceEngineState.value.recognizerAvailable
+            modelFiles == null ||
+            prefs.includeAudioInZip
         ) {
             reportRepository.createAudioFile(session.reportId).also { file ->
                 _captureSession.update { it.copy(audioFilePath = file.absolutePath) }
@@ -220,6 +223,7 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
         voiceEngine.start(
             languageMode = session.languageMode,
             preferredMode = session.preferredVoiceMode,
+            modelFiles = modelFiles,
             wavOutputFile = wavFile,
             scope = viewModelScope
         )
@@ -245,7 +249,6 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setSessionLanguage(mode: AsrLanguageMode) {
         _captureSession.update { it.copy(languageMode = mode) }
-        voiceEngine.switchLanguage(mode)
     }
 
     fun setSessionReportType(type: ReportType) {
@@ -423,7 +426,9 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     suspend fun finishAndSaveSession(): String {
-        stopRecordingAndTimer()
+        timerJob?.cancel()
+        timerJob = null
+        voiceEngine.stopAndAwaitFlush()
         pendingPhotoJobs.toList().joinAll()
         val session = _captureSession.value
         val prefs = preferences.value
@@ -437,12 +442,11 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
             "درخواست فیچر جدید (${session.photos.size} تصویر)"
         }
         val title = TranscriptNormalizer.buildSmartTitle(normalized, fallbackTitle)
-        val selectedModel = modelManager.catalog.firstOrNull { it.id == prefs.selectedModelId }
-        val modelInstalled = modelManager.isModelInstalled(prefs.selectedModelId)
-        val engineLabel = if (modelInstalled && selectedModel != null) {
-            "${selectedModel.name} + Live ASR"
+        val installedFiles = modelManager.resolveBestInstalledModel(prefs.selectedModelId)
+        val engineLabel = if (installedFiles != null) {
+            "${installedFiles.displayName} (On-Device)"
         } else {
-            "On-Device Live ASR (${session.languageMode.shortCode})"
+            "Raw 16kHz WAV (${session.languageMode.shortCode})"
         }
 
         val now = System.currentTimeMillis()
@@ -558,12 +562,20 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
 
     // --- Model Hub & Preferences ---
 
+    fun downloadRecommendedShenavaModel() {
+        val recommended = modelManager.catalog.firstOrNull { it.isRecommended }
+            ?: modelManager.catalog.firstOrNull()
+            ?: return
+        downloadModel(recommended)
+    }
+
     fun downloadModel(descriptor: AsrModelDescriptor) {
         downloadJob?.cancel()
         downloadJob = viewModelScope.launch {
             modelManager.downloadModel(descriptor)
             if (modelManager.isModelInstalled(descriptor.id)) {
                 prefsRepository.setSelectedModelId(descriptor.id)
+                voiceEngine.invalidateCachedModel()
             }
         }
     }
@@ -576,6 +588,7 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
 
     fun deleteModel(modelId: String) {
         viewModelScope.launch {
+            voiceEngine.invalidateCachedModel()
             modelManager.deleteModel(modelId)
         }
     }

@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Cameraswitch
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.Keyboard
@@ -63,6 +64,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -102,6 +104,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.asr.ModelDownloadState
 import com.example.asr.VoiceCaptureMode
 import com.example.data.local.AsrLanguageMode
 import com.example.data.local.ReportType
@@ -136,6 +139,9 @@ fun CaptureStudioScreen(
     val session by viewModel.captureSession.collectAsStateWithLifecycle()
     val voiceState by viewModel.voiceEngineState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val installedModels by viewModel.installedModels.collectAsStateWithLifecycle()
+    val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
+    val hasInstalledShenava = remember(installedModels) { installedModels.any { it.isInstalled } }
 
     val studioDarkScheme = remember(prefs.useDynamicColor, context) {
         if (prefs.useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -692,16 +698,20 @@ fun CaptureStudioScreen(
                             color = Color.White.copy(alpha = 0.1f),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.clickable {
-                                val next = if (session.preferredVoiceMode == VoiceCaptureMode.LIVE_SPEECH_ASR) {
+                                val next = if (session.preferredVoiceMode == VoiceCaptureMode.SHENAVA_STREAMING) {
                                     VoiceCaptureMode.RAW_WAV_16KHZ
                                 } else {
-                                    VoiceCaptureMode.LIVE_SPEECH_ASR
+                                    VoiceCaptureMode.SHENAVA_STREAMING
                                 }
                                 viewModel.setVoiceCaptureMode(next, hasAudioPermission)
                             }
                         ) {
                             Text(
-                                text = if (voiceState.captureMode == VoiceCaptureMode.LIVE_SPEECH_ASR) "Live" else "WAV",
+                                text = if (session.preferredVoiceMode == VoiceCaptureMode.SHENAVA_STREAMING) {
+                                    if (hasInstalledShenava) "Shenava" else "WAV"
+                                } else {
+                                    "WAV"
+                                },
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 10.sp,
                                 color = studioAccent,
@@ -726,6 +736,114 @@ fun CaptureStudioScreen(
                         }
                     }
 
+                    // If Shenava Rizeh is not downloaded yet, offer an instant 1-tap download right here.
+                    if (!hasInstalledShenava) {
+                        val activeDl = downloadState as? ModelDownloadState.Downloading
+                        Surface(
+                            color = Color.White.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (activeDl != null) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "در حال دانلود شنوا ریزه (${activeDl.fileIndex}/${activeDl.totalFiles})…",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = studioAccent
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "لغو دانلود",
+                                            tint = Color.White.copy(alpha = 0.7f),
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable { viewModel.cancelDownload() }
+                                        )
+                                    }
+                                    if (activeDl.totalBytes > 0L) {
+                                        LinearProgressIndicator(
+                                            progress = { activeDl.progressFraction },
+                                            color = studioAccent,
+                                            trackColor = Color.White.copy(alpha = 0.16f),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(CircleShape)
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            color = studioAccent,
+                                            trackColor = Color.White.copy(alpha = 0.16f),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(CircleShape)
+                                        )
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (downloadState is ModelDownloadState.Error) {
+                                            "خطا در دانلود؛ دوباره تلاش کنید"
+                                        } else {
+                                            "برای تبدیل زنده صدا بدون بوق، مدل شنوا ریزه را دانلود کنید"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.82f),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Surface(
+                                        color = studioAccent,
+                                        contentColor = studioOnAccent,
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .clickable { viewModel.downloadRecommendedShenavaModel() }
+                                            .testTag("studio_inline_download_shenava_btn")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.CloudDownload,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = "دانلود",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (voiceState.isLoadingModel) {
+                        Text(
+                            text = "در حال بارگذاری مدل شنوا ریزه…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = studioAccent
+                        )
+                    }
+
                     val livePartialDelta = remember(voiceState.partialText, session.consumedPartialPrefix) {
                         PromptLensViewModel.extractUnconsumedPartial(
                             fullText = voiceState.partialText,
@@ -745,7 +863,7 @@ fun CaptureStudioScreen(
                     ) {
                         if (session.transcriptText.isBlank() && livePartialDelta.isBlank()) {
                             Text(
-                                text = "برای ضبط صدا میکروفون را بزنید؛ هر لحظه وسط صحبت می‌توانید شاتر را بزنید.",
+                                text = "میکروفون را بزنید و راحت صحبت کنید؛ بدون بوق و قطع‌وصل، هر لحظه می‌توانید شاتر را بزنید.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.68f)
                             )
