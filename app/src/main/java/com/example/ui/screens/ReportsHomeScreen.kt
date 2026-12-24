@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -74,7 +76,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class HomeFilter { ALL, BUG, FEATURE }
+private enum class HomeFilter { ALL, BUG, FEATURE, DONE }
 
 @Composable
 fun ReportsHomeScreen(
@@ -104,6 +106,7 @@ fun ReportsHomeScreen(
                 HomeFilter.ALL -> true
                 HomeFilter.BUG -> item.report.type == ReportType.BUG.name
                 HomeFilter.FEATURE -> item.report.type == ReportType.FEATURE.name
+                HomeFilter.DONE -> item.report.isDone
             }
             val query = searchQuery.trim()
             val queryMatches = query.isEmpty() ||
@@ -111,7 +114,7 @@ fun ReportsHomeScreen(
                 item.report.transcriptWithTokens.contains(query, ignoreCase = true) ||
                 item.report.moduleTag.contains(query, ignoreCase = true)
             typeMatches && queryMatches
-        }
+        }.sortedBy { it.report.isDone }
     }
 
     Box(
@@ -149,7 +152,12 @@ fun ReportsHomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         FilterChip(
                             selected = selectedFilter == HomeFilter.ALL,
                             onClick = { selectedFilter = HomeFilter.ALL },
@@ -188,6 +196,19 @@ fun ReportsHomeScreen(
                                 selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer
                             ),
                             modifier = Modifier.testTag("filter_feature_chip")
+                        )
+                        FilterChip(
+                            selected = selectedFilter == HomeFilter.DONE,
+                            onClick = { selectedFilter = HomeFilter.DONE },
+                            label = { Text(stringResource(R.string.filter_done)) },
+                            shape = RoundedCornerShape(12.dp),
+                            border = null,
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            modifier = Modifier.testTag("filter_done_chip")
                         )
                     }
 
@@ -423,7 +444,7 @@ private fun GoogleStyleReportCard(
                 }
 
                 Text(
-                    text = dateLabel,
+                    text = if (report.isDone) "✓ $dateLabel" else dateLabel,
                     fontFamily = JetBrainsMonoFamily,
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

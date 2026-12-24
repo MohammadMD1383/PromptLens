@@ -1,9 +1,12 @@
 package com.example
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -33,15 +36,20 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -50,8 +58,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.core.content.IntentCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import com.example.ui.PromptLensViewModel
+import com.example.ui.UiEvent
+import com.example.ui.components.RecoverDraftDialog
 import com.example.ui.screens.CaptureStudioScreen
 import com.example.ui.screens.ModelSettingsScreen
 import com.example.ui.screens.ReportDetailScreen
@@ -64,14 +77,40 @@ sealed interface AppScreen {
     data object CaptureStudio : AppScreen
     data object ModelSettings : AppScreen
     data class ReportDetail(val reportId: String) : AppScreen
+
+    companion object {
+        /** Keeps the current page, including an open recording, when the screen rotates. */
+        val Saver = Saver<AppScreen, String>(
+            save = {
+                when (it) {
+                    Reports -> "reports"
+                    CaptureStudio -> "capture"
+                    ModelSettings -> "settings"
+                    is ReportDetail -> "report:${it.reportId}"
+                }
+            },
+            restore = {
+                when {
+                    it == "capture" -> CaptureStudio
+                    it == "settings" -> ModelSettings
+                    it.startsWith("report:") -> ReportDetail(it.removePrefix("report:"))
+                    else -> Reports
+                }
+            }
+        )
+    }
 }
 
 class MainActivity : ComponentActivity() {
+    private val viewModel: PromptLensViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        publishCaptureShortcut()
+        val reopenedFromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !reopenedFromRecents) handleIntent(intent)
         setContent {
-            val viewModel: PromptLensViewModel = viewModel()
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
 
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -80,6 +119,45 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent) {
+        when (intent.action) {
+            ACTION_NEW_CAPTURE -> viewModel.requestCapture()
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = if (intent.action == Intent.ACTION_SEND) {
+                    listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+                } else {
+                    IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                }
+                // Other apps can send any address here. Only take content they hand over, never a
+                // path or a provider address that points into this app's own files.
+                val shared = uris.filter {
+                    it.scheme == "content" && it.authority?.startsWith(packageName) != true
+                }
+                viewModel.importShared(shared, intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty())
+            }
+        }
+    }
+
+    private fun publishCaptureShortcut() {
+        val shortcut = ShortcutInfoCompat.Builder(this, "new_capture")
+            .setShortLabel(getString(R.string.nav_capture))
+            .setIcon(IconCompat.createWithResource(this, R.drawable.ic_shortcut_capture))
+            .setIntent(
+                Intent(this, MainActivity::class.java).setAction(ACTION_NEW_CAPTURE)
+            )
+            .build()
+        runCatching { ShortcutManagerCompat.pushDynamicShortcut(this, shortcut) }
+    }
+
+    companion object {
+        const val ACTION_NEW_CAPTURE = "com.example.action.NEW_CAPTURE"
     }
 }
 
@@ -90,7 +168,11 @@ private fun PromptLensApp(viewModel: PromptLensViewModel) {
     val installedModels by viewModel.installedModels.collectAsStateWithLifecycle()
     val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
 
-    var currentScreen by remember { mutableStateOf<AppScreen>(AppScreen.Reports) }
+    val recoverableDraft by viewModel.recoverableDraft.collectAsStateWithLifecycle()
+
+    var currentScreen by rememberSaveable(stateSaver = AppScreen.Saver) {
+        mutableStateOf<AppScreen>(AppScreen.Reports)
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -104,6 +186,48 @@ private fun PromptLensApp(viewModel: PromptLensViewModel) {
     fun launchCaptureStudio() {
         viewModel.startFreshCaptureSession()
         currentScreen = AppScreen.CaptureStudio
+    }
+
+    fun showDeletedWithUndo(reportId: String) {
+        scope.launch {
+            var undone = false
+            try {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                undone = snackbarHostState.showSnackbar(
+                    message = "گزارش حذف شد",
+                    actionLabel = "برگرداندن",
+                    duration = SnackbarDuration.Long
+                ) == SnackbarResult.ActionPerformed
+            } finally {
+                if (undone) viewModel.undoDelete(reportId) else viewModel.confirmDelete(reportId)
+            }
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        // Restored after the system killed the app: the recording itself is gone from memory, and
+        // the recovery prompt below offers what was saved of it.
+        if (currentScreen is AppScreen.CaptureStudio && !viewModel.captureSession.value.sessionStarted) {
+            currentScreen = AppScreen.Reports
+        }
+        viewModel.events.collect { event ->
+            when (event) {
+                is UiEvent.OpenReport -> currentScreen = AppScreen.ReportDetail(event.reportId)
+                is UiEvent.ReportDeleted -> showDeletedWithUndo(event.reportId)
+                is UiEvent.Message -> showMessage(event.text)
+                UiEvent.StartCapture ->
+                    if (currentScreen !is AppScreen.CaptureStudio) launchCaptureStudio()
+            }
+        }
+    }
+
+    val draft = recoverableDraft
+    if (draft != null && currentScreen !is AppScreen.CaptureStudio) {
+        RecoverDraftDialog(
+            draft = draft,
+            onRecover = viewModel::recoverDraft,
+            onDiscard = viewModel::discardDraft
+        )
     }
 
     when (val screen = currentScreen) {
@@ -265,10 +389,7 @@ private fun PromptLensApp(viewModel: PromptLensViewModel) {
                                             onStartCapture = ::launchCaptureStudio,
                                             onOpenReport = { id -> currentScreen = AppScreen.ReportDetail(id) },
                                             onOpenModelHub = { currentScreen = AppScreen.ModelSettings },
-                                            onDeleteReport = { id ->
-                                                viewModel.deleteReport(id)
-                                                showMessage("گزارش حذف شد")
-                                            },
+                                            onDeleteReport = viewModel::deleteReport,
                                             onShowMessage = ::showMessage
                                         )
                                     }

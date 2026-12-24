@@ -111,6 +111,7 @@ import com.example.data.local.ReportType
 import com.example.export.AgentPromptFormatter
 import com.example.ui.PromptLensViewModel
 import com.example.ui.components.CaptureShutterMicDock
+import com.example.ui.components.DiscardCaptureDialog
 import com.example.ui.components.ExpressiveWaveformCanvas
 import com.example.ui.components.InlineTranscriptView
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -261,9 +262,28 @@ fun CaptureStudioScreen(
         }
     }
 
-    BackHandler {
+    var confirmDiscard by remember { mutableStateOf(false) }
+
+    fun discardAndClose() {
         viewModel.discardSession()
         onCloseDiscard()
+    }
+
+    fun requestClose() {
+        if (session.hasContent || voiceState.isListening) confirmDiscard = true else discardAndClose()
+    }
+
+    BackHandler(onBack = ::requestClose)
+
+    if (confirmDiscard) {
+        DiscardCaptureDialog(
+            onKeepRecording = { confirmDiscard = false },
+            onSave = {
+                confirmDiscard = false
+                scope.launch { onSessionFinished(viewModel.finishAndSaveSession()) }
+            },
+            onDiscard = ::discardAndClose
+        )
     }
 
     fun triggerCapturePhoto() {
@@ -493,10 +513,7 @@ fun CaptureStudioScreen(
                     modifier = Modifier.size(44.dp)
                 ) {
                     IconButton(
-                        onClick = {
-                            viewModel.discardSession()
-                            onCloseDiscard()
-                        },
+                        onClick = ::requestClose,
                         modifier = Modifier.testTag("studio_close_button")
                     ) {
                         Icon(

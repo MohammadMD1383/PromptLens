@@ -104,7 +104,7 @@ object ReportExporter {
                             put("path", AgentPromptFormatter.attachmentRelativePath(photo))
                             put("caption", photo.caption)
                             put("spokenContext", photo.spokenContext)
-                            put("capturedAtMs", photo.capturedAtMs)
+                            put("capturedAtMs", photo.recordingPositionMs ?: JSONObject.NULL)
                         })
                     }
                     put("attachments", arr)

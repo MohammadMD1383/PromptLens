@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.media.MediaPlayer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -27,22 +26,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderZip
-import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
@@ -64,7 +63,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,6 +96,8 @@ import com.example.export.ReportExporter
 import com.example.ui.PromptLensViewModel
 import com.example.ui.components.ExpressiveSegmentedPill
 import com.example.ui.components.InlineTranscriptView
+import com.example.ui.components.PhotoMarkupEditor
+import com.example.ui.components.ReportAudioPlayer
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SoftSageAccent
 import com.example.ui.theme.StudioScrim
@@ -137,28 +137,16 @@ fun ReportDetailScreen(
     var selectedAgent by remember(report.id, report.targetAgent) {
         mutableStateOf(TargetAgent.fromRaw(report.targetAgent))
     }
-    var titleText by remember(report.id, report.title) { mutableStateOf(report.title) }
-    var moduleTag by remember(report.id, report.moduleTag) { mutableStateOf(report.moduleTag) }
-    var reporterName by remember(report.id, report.reporterName) { mutableStateOf(report.reporterName) }
+    var titleText by remember(report.id) { mutableStateOf(report.title) }
+    var moduleTag by remember(report.id) { mutableStateOf(report.moduleTag) }
+    var reporterName by remember(report.id) { mutableStateOf(report.reporterName) }
     var transcriptDraft by remember(report.id, report.transcriptWithTokens) {
         mutableStateOf(report.transcriptWithTokens)
     }
     var isEditingTranscript by remember { mutableStateOf(false) }
     var inspectedPhoto by remember { mutableStateOf<CapturedPhotoEntity?>(null) }
+    var markupPhoto by remember { mutableStateOf<CapturedPhotoEntity?>(null) }
     var isExportingZip by remember { mutableStateOf(false) }
-
-    var isPlayingAudio by remember { mutableStateOf(false) }
-    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
-
-    DisposableEffect(report.audioFilePath) {
-        onDispose {
-            runCatching {
-                mediaPlayer?.stop()
-                mediaPlayer?.release()
-            }
-            mediaPlayer = null
-        }
-    }
 
     val addPhotoLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -209,9 +197,18 @@ fun ReportDetailScreen(
                 },
                 actions = {
                     IconButton(
+                        onClick = { viewModel.setReportDone(report.id, !report.isDone) },
+                        modifier = Modifier.testTag("detail_toggle_done_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (report.isDone) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
+                            contentDescription = if (report.isDone) "باز کردن دوباره گزارش" else "علامت زدن به‌عنوان انجام‌شده",
+                            tint = if (report.isDone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
                         onClick = {
                             viewModel.deleteReport(report.id)
-                            onShowMessage("گزارش حذف شد")
                             onBack()
                         },
                         modifier = Modifier.testTag("detail_delete_report_btn")
@@ -333,7 +330,7 @@ fun ReportDetailScreen(
                         labelProvider = { it.displayName },
                         onSelect = { agent ->
                             selectedAgent = agent
-                            viewModel.updateReport(report.copy(targetAgent = agent.name))
+                            viewModel.editReport(report.id) { it.copy(targetAgent = agent.name) }
                         },
                         testTagPrefix = "agent_format"
                     )
@@ -352,9 +349,9 @@ fun ReportDetailScreen(
                         ) {
                             OutlinedTextField(
                                 value = titleText,
-                                onValueChange = {
-                                    titleText = it
-                                    viewModel.updateReport(report.copy(title = it))
+                                onValueChange = { title ->
+                                    titleText = title
+                                    viewModel.editReport(report.id) { it.copy(title = title) }
                                 },
                                 label = { Text("عنوان") },
                                 singleLine = true,
@@ -369,7 +366,7 @@ fun ReportDetailScreen(
                                     val selected = report.type == t.name
                                     FilterChip(
                                         selected = selected,
-                                        onClick = { viewModel.updateReport(report.copy(type = t.name)) },
+                                        onClick = { viewModel.editReport(report.id) { it.copy(type = t.name) } },
                                         label = { Text(t.labelFa) },
                                         leadingIcon = {
                                             Icon(
@@ -401,7 +398,7 @@ fun ReportDetailScreen(
                                 ReportPriority.entries.forEach { p ->
                                     FilterChip(
                                         selected = report.priority == p.name,
-                                        onClick = { viewModel.updateReport(report.copy(priority = p.name)) },
+                                        onClick = { viewModel.editReport(report.id) { it.copy(priority = p.name) } },
                                         label = { Text(p.labelFa) },
                                         border = null,
                                         colors = FilterChipDefaults.filterChipColors(
@@ -419,9 +416,9 @@ fun ReportDetailScreen(
                             ) {
                                 OutlinedTextField(
                                     value = moduleTag,
-                                    onValueChange = {
-                                        moduleTag = it
-                                        viewModel.updateReport(report.copy(moduleTag = it.trim()))
+                                    onValueChange = { module ->
+                                        moduleTag = module
+                                        viewModel.editReport(report.id) { it.copy(moduleTag = module.trim()) }
                                     },
                                     label = { Text("ماژول") },
                                     placeholder = { Text("Checkout") },
@@ -431,9 +428,9 @@ fun ReportDetailScreen(
                                 )
                                 OutlinedTextField(
                                     value = reporterName,
-                                    onValueChange = {
-                                        reporterName = it
-                                        viewModel.updateReport(report.copy(reporterName = it.trim()))
+                                    onValueChange = { reporter ->
+                                        reporterName = reporter
+                                        viewModel.editReport(report.id) { it.copy(reporterName = reporter.trim()) }
                                     },
                                     label = { Text("گزارش‌دهنده") },
                                     singleLine = true,
@@ -449,75 +446,11 @@ fun ReportDetailScreen(
                 val audioPath = report.audioFilePath
                 if (!audioPath.isNullOrBlank() && File(audioPath).exists()) {
                     item(key = "audio_bar") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(22.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primary,
-                                        shape = CircleShape,
-                                        modifier = Modifier.size(40.dp)
-                                    ) {
-                                        IconButton(
-                                            onClick = {
-                                                if (isPlayingAudio) {
-                                                    runCatching { mediaPlayer?.pause() }
-                                                    isPlayingAudio = false
-                                                } else {
-                                                    runCatching {
-                                                        mediaPlayer?.release()
-                                                        val mp = MediaPlayer().apply {
-                                                            setDataSource(audioPath)
-                                                            prepare()
-                                                            setOnCompletionListener { isPlayingAudio = false }
-                                                            start()
-                                                        }
-                                                        mediaPlayer = mp
-                                                        isPlayingAudio = true
-                                                    }.onFailure {
-                                                        onShowMessage("خطا در پخش صدا")
-                                                    }
-                                                }
-                                            }
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isPlayingAudio) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                                contentDescription = "پخش صدا",
-                                                tint = MaterialTheme.colorScheme.onPrimary
-                                            )
-                                        }
-                                    }
-                                    Column {
-                                        Text(
-                                            text = "ضبط صوتی 16kHz WAV",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                        Text(
-                                            text = AgentPromptFormatter.formatDuration(report.durationMs),
-                                            fontFamily = JetBrainsMonoFamily,
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
-                                        )
-                                    }
-                                }
-                                Icon(
-                                    imageVector = Icons.Outlined.GraphicEq,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                        }
+                        ReportAudioPlayer(
+                            audioPath = audioPath,
+                            photos = photos,
+                            onError = { onShowMessage("خطا در پخش صدا") }
+                        )
                     }
                 }
 
@@ -545,9 +478,8 @@ fun ReportDetailScreen(
                                 TextButton(
                                     onClick = {
                                         if (isEditingTranscript) {
-                                            viewModel.updateReport(
-                                                report.copy(transcriptWithTokens = transcriptDraft.trim())
-                                            )
+                                            val edited = transcriptDraft.trim()
+                                            viewModel.editReport(report.id) { it.copy(transcriptWithTokens = edited) }
                                         }
                                         isEditingTranscript = !isEditingTranscript
                                     },
@@ -773,6 +705,14 @@ fun ReportDetailScreen(
         PhotoInspectorDialog(
             photo = photo,
             onDismiss = { inspectedPhoto = null },
+            onMarkup = {
+                inspectedPhoto = null
+                markupPhoto = photo
+            },
+            onRemoveMarkup = {
+                inspectedPhoto = null
+                viewModel.removePhotoMarkup(photo)
+            },
             onSaveCaption = { newCaption ->
                 viewModel.updatePhotoCaption(photo.id, newCaption)
                 inspectedPhoto = photo.copy(caption = newCaption)
@@ -785,12 +725,25 @@ fun ReportDetailScreen(
             }
         )
     }
+
+    markupPhoto?.let { photo ->
+        PhotoMarkupEditor(
+            photoPath = photo.filePath,
+            onDismiss = { markupPhoto = null },
+            onSave = { strokes ->
+                viewModel.savePhotoMarkup(photo, strokes)
+                markupPhoto = null
+            }
+        )
+    }
 }
 
 @Composable
 private fun PhotoInspectorDialog(
     photo: CapturedPhotoEntity,
     onDismiss: () -> Unit,
+    onMarkup: () -> Unit,
+    onRemoveMarkup: () -> Unit,
     onSaveCaption: (String) -> Unit,
     onDelete: () -> Unit
 ) {
@@ -837,6 +790,21 @@ private fun PhotoInspectorDialog(
                         .clip(RoundedCornerShape(16.dp))
                         .background(TerminalInnerSurface)
                 )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = onMarkup, modifier = Modifier.testTag("photo_markup_btn")) {
+                        Icon(Icons.Outlined.Draw, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("علامت‌گذاری")
+                    }
+                    if (photo.originalFilePath != null) {
+                        TextButton(onClick = onRemoveMarkup, modifier = Modifier.testTag("photo_restore_btn")) {
+                            Icon(Icons.Outlined.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("تصویر اصلی")
+                        }
+                    }
+                }
 
                 if (photo.spokenContext.isNotBlank()) {
                     Text(

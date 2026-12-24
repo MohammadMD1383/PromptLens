@@ -9,6 +9,7 @@
     <string name="filter_all">همه</string>
     <string name="filter_bug">باگ</string>
     <string name="filter_feature">فیچر</string>
+    <string name="filter_done">انجام‌شده</string>
     <string name="search_reports_hint">جستجو در عنوان، متن یا ماژول…</string>
     <string name="empty_reports_title">هنوز گزارشی ثبت نشده</string>
     <string name="empty_reports_body">دکمه ضبط را بزنید، دوربین را سمت صفحه بگیرید و توضیح دهید. هر جا عکس بگیرید، دقیقاً همان‌جا داخل متن ارجاع داده می‌شود.</string>
