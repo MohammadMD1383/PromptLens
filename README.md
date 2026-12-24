@@ -12,7 +12,7 @@ A ZIP includes `PROMPT.md`, `report.json`, and any attached images under `attach
 
 ## Build from source
 
-- Open the repository in [Android Studio](https://developer.android.com/studio) with JDK 17 or later and Android SDK 36.1 installed. The app requires Android 7.0 (API 24) or newer.
+- Open the repository in [Android Studio](https://developer.android.com/studio) with JDK 17 or later and Android SDK 37.1 installed. The app requires Android 7.0 (API 24) or newer.
 - The current Gradle configuration expects a development-only `debug.keystore` in the repository root. If you don't already have one there, create a local debug key with the command below. Don't use a release key or commit the keystore.
 - Gradle downloads build dependencies. The app downloads its speech model separately on first use when you select a model. There is no APK attached to a release yet.
 

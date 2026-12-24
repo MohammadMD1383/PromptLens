@@ -5,113 +5,64 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import com.example.R
 
 val VazirmatnFamily = FontFamily(
-    Font(R.font.vazirmatn, FontWeight.Normal),
-    Font(R.font.vazirmatn, FontWeight.Medium),
-    Font(R.font.vazirmatn, FontWeight.SemiBold),
-    Font(R.font.vazirmatn, FontWeight.Bold)
+    Font(R.font.vazirmatn_regular, FontWeight.Normal),
+    Font(R.font.vazirmatn_medium, FontWeight.Medium),
+    Font(R.font.vazirmatn_semibold, FontWeight.SemiBold),
+    Font(R.font.vazirmatn_bold, FontWeight.Bold)
 )
 
-val SpaceGroteskFamily = FontFamily(
-    Font(R.font.space_grotesk, FontWeight.Normal),
-    Font(R.font.space_grotesk, FontWeight.Medium),
-    Font(R.font.space_grotesk, FontWeight.Bold)
-)
-
+/** For file names, image tokens and prompt text only. It has no Persian glyphs. */
 val JetBrainsMonoFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Normal),
     Font(R.font.jetbrains_mono, FontWeight.Medium),
     Font(R.font.jetbrains_mono, FontWeight.Bold)
 )
 
+// Letter spacing stays at zero in every style: any other value breaks the joins between
+// Persian letters.
+private fun style(size: TextUnit, line: TextUnit, weight: FontWeight) = TextStyle(
+    fontFamily = VazirmatnFamily,
+    fontWeight = weight,
+    fontSize = size,
+    lineHeight = line,
+    letterSpacing = 0.sp
+)
+
+/** Material 3 type scale, with taller lines for Persian ascenders and dots. */
 val PromptLensTypography = Typography(
-    displayLarge = TextStyle(
-        fontFamily = VazirmatnFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 36.sp,
-        lineHeight = 46.sp,
-        letterSpacing = (-0.5).sp
-    ),
-    displayMedium = TextStyle(
-        fontFamily = VazirmatnFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 28.sp,
-        lineHeight = 38.sp,
-        letterSpacing = (-0.25).sp
-    ),
-    headlineLarge = TextStyle(
-        fontFamily = VazirmatnFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        lineHeight = 34.sp
-    ),
-    headlineMedium = TextStyle(
-        fontFamily = VazirmatnFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 30.sp
-    ),
-    headlineSmall = TextStyle(
-        fontFamily = VazirmatnFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
-        lineHeight = 26.sp
-    ),
-    titleLarge = TextStyle(
-        fontFamily = VazirmatnFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 18.sp,
-        lineHeight = 26.sp
-    ),
-    titleMedium = TextStyle(
-        fontFamily = VazirmatnFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 24.sp
-    ),
-    titleSmall = TextStyle(
-        fontFamily = VazirmatnFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 20.sp
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = VazirmatnFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 26.sp
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = VazirmatnFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 23.sp
-    ),
-    bodySmall = TextStyle(
-        fontFamily = VazirmatnFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 19.sp
-    ),
-    labelLarge = TextStyle(
-        fontFamily = VazirmatnFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
-        lineHeight = 20.sp
-    ),
-    labelMedium = TextStyle(
-        fontFamily = VazirmatnFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp
-    ),
-    labelSmall = TextStyle(
-        fontFamily = JetBrainsMonoFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 16.sp
-    )
+    displayLarge = style(57.sp, 76.sp, FontWeight.Normal),
+    displayMedium = style(45.sp, 62.sp, FontWeight.Normal),
+    displaySmall = style(36.sp, 52.sp, FontWeight.Normal),
+    headlineLarge = style(32.sp, 46.sp, FontWeight.Medium),
+    headlineMedium = style(28.sp, 42.sp, FontWeight.Medium),
+    headlineSmall = style(24.sp, 36.sp, FontWeight.Medium),
+    titleLarge = style(22.sp, 34.sp, FontWeight.Medium),
+    titleMedium = style(16.sp, 26.sp, FontWeight.Medium),
+    titleSmall = style(14.sp, 22.sp, FontWeight.Medium),
+    bodyLarge = style(16.sp, 28.sp, FontWeight.Normal),
+    bodyMedium = style(14.sp, 24.sp, FontWeight.Normal),
+    bodySmall = style(12.sp, 20.sp, FontWeight.Normal),
+    labelLarge = style(14.sp, 20.sp, FontWeight.Medium),
+    labelMedium = style(12.sp, 18.sp, FontWeight.Medium),
+    labelSmall = style(11.sp, 16.sp, FontWeight.Medium),
+    displayLargeEmphasized = style(57.sp, 76.sp, FontWeight.Medium),
+    displayMediumEmphasized = style(45.sp, 62.sp, FontWeight.Medium),
+    displaySmallEmphasized = style(36.sp, 52.sp, FontWeight.Medium),
+    headlineLargeEmphasized = style(32.sp, 46.sp, FontWeight.Bold),
+    headlineMediumEmphasized = style(28.sp, 42.sp, FontWeight.Bold),
+    headlineSmallEmphasized = style(24.sp, 36.sp, FontWeight.Bold),
+    titleLargeEmphasized = style(22.sp, 34.sp, FontWeight.Bold),
+    titleMediumEmphasized = style(16.sp, 26.sp, FontWeight.Bold),
+    titleSmallEmphasized = style(14.sp, 22.sp, FontWeight.Bold),
+    bodyLargeEmphasized = style(16.sp, 28.sp, FontWeight.Medium),
+    bodyMediumEmphasized = style(14.sp, 24.sp, FontWeight.Medium),
+    bodySmallEmphasized = style(12.sp, 20.sp, FontWeight.Medium),
+    labelLargeEmphasized = style(14.sp, 20.sp, FontWeight.Bold),
+    labelMediumEmphasized = style(12.sp, 18.sp, FontWeight.Bold),
+    labelSmallEmphasized = style(11.sp, 16.sp, FontWeight.Bold)
 )
