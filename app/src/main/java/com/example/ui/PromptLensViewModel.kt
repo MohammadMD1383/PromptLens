@@ -82,6 +82,8 @@ data class CaptureSessionState(
     val photos: List<SessionPhotoDraft> = emptyList(),
     val nextTokenIndex: Int = 1,
     val pendingCaptureCount: Int = 0,
+    /** Photos taken before the words around them were transcribed. Their context is set on save. */
+    val photosAwaitingContext: Set<Int> = emptySet(),
     val elapsedMs: Long = 0L,
     val audioFilePath: String? = null,
     val isCapturingPhoto: Boolean = false,
@@ -163,6 +165,21 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
             }
             return cleanFull.substring(endIdx).trim()
         }
+
+        /**
+         * Inserts [text] in front of photo [token], or of the next remaining photo if that one was
+         * removed. Appends when [token] is null or no such photo is left.
+         */
+        fun insertSpokenText(transcript: String, text: String, token: Int?): String {
+            val anchor = token?.let {
+                PHOTO_TOKEN.findAll(transcript).firstOrNull { match -> match.groupValues[1].toInt() >= token }
+            }
+            val before = transcript.substring(0, anchor?.range?.first ?: transcript.length).trimEnd()
+            val after = anchor?.let { transcript.substring(it.range.first) }
+            return listOfNotNull(before.ifEmpty { null }, text, after).joinToString(" ")
+        }
+
+        private val PHOTO_TOKEN = Regex("""\[Image #(\d{1,9})]""")
     }
 
     private val db = PromptLensDatabase.getInstance(application)
@@ -194,17 +211,15 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
     val captureSession: StateFlow<CaptureSessionState> = _captureSession.asStateFlow()
 
     private val voiceEngine = LiveVoiceRecorderEngine(
-        context = application,
-        onFinalSegment = { finalSegment ->
-            appendFinalUtteranceSegment(finalSegment)
-        },
+        onFinalSegment = ::appendFinalUtteranceSegment,
         onUtteranceReset = {
             _captureSession.update { it.copy(consumedPartialPrefix = "") }
         },
         onSessionStopped = {
             timerJob?.cancel()
             timerJob = null
-        }
+        },
+        preloadMarker = File(application.noBackupFilesDir, "asr_preload_in_progress")
     )
     val voiceEngineState: StateFlow<VoiceEngineState> = voiceEngine.state
 
@@ -302,6 +317,25 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    init {
+        // Load the speech model before the user reaches the recorder, and again when it changes.
+        viewModelScope.launch {
+            combine(
+                prefsRepository.preferencesFlow.map { it.selectedModelId },
+                modelManager.installedModels.map { models ->
+                    models.filter { it.isInstalled }.map { it.descriptor.id }
+                }
+            ) { selectedId, installedIds -> selectedId to installedIds }
+                .distinctUntilChanged()
+                .collect { (selectedId, _) -> preloadModel(selectedId) }
+        }
+    }
+
+    private suspend fun preloadModel(selectedModelId: String) {
+        withContext(Dispatchers.IO) { modelManager.resolveBestInstalledModel(selectedModelId) }
+            ?.let(voiceEngine::preload)
+    }
+
     fun stopVoiceRecordingIfActive() {
         if (voiceEngineState.value.isListening) {
             stopRecordingAndTimer()
@@ -312,7 +346,7 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
         reportRepository.observeReport(reportId)
 
     fun startFreshCaptureSession() {
-        stopRecordingAndTimer()
+        discardRecordingAndTimer()
         pendingPhotoJobs.clear()
         val prefs = preferences.value
         val newId = UUID.randomUUID().toString()
@@ -336,7 +370,6 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
     fun startVoiceRecordingIfNeeded(hasAudioPermission: Boolean) {
         if (!hasAudioPermission) return
         if (voiceEngineState.value.isListening) return
-        _captureSession.update { it.copy(consumedPartialPrefix = "") }
         val session = _captureSession.value
         val prefs = preferences.value
         val modelFiles = modelManager.resolveBestInstalledModel(prefs.selectedModelId)
@@ -351,11 +384,9 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
             null
         }
         voiceEngine.start(
-            languageMode = session.languageMode,
             preferredMode = session.preferredVoiceMode,
             modelFiles = modelFiles,
-            wavOutputFile = wavFile,
-            scope = viewModelScope
+            wavOutputFile = wavFile
         )
         startElapsedTimer()
     }
@@ -395,19 +426,14 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
         appendRawSegment(clean)
     }
 
-    private fun appendFinalUtteranceSegment(fullSegment: String) {
+    private fun appendFinalUtteranceSegment(fullSegment: String, beforePhotoToken: Int?) {
         _captureSession.update { current ->
             val delta = extractUnconsumedPartial(fullSegment, current.consumedPartialPrefix)
             if (delta.isEmpty()) {
                 current.copy(consumedPartialPrefix = "")
             } else {
-                val joined = if (current.transcriptText.isBlank()) {
-                    delta
-                } else {
-                    "${current.transcriptText.trimEnd()} $delta"
-                }
                 current.copy(
-                    transcriptText = joined,
+                    transcriptText = insertSpokenText(current.transcriptText, delta, beforePhotoToken),
                     consumedPartialPrefix = ""
                 )
             }
@@ -432,7 +458,9 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
      * the shutter button — never waiting for speech to end or disk I/O to finish.
      */
     fun reserveInstantPhotoSlot(): ReservedPhotoSlot {
-        val rawPartial = voiceEngineState.value.partialText.trim()
+        // While speech is still queued, the engine delivers the words before this photo later.
+        val isTranscriptBehind = voiceEngine.markPhotoIfBehind(_captureSession.value.nextTokenIndex)
+        val rawPartial = if (isTranscriptBehind) "" else voiceEngineState.value.partialText.trim()
         var reserved: ReservedPhotoSlot? = null
         _captureSession.update { current ->
             val tokenIndex = current.nextTokenIndex
@@ -465,6 +493,11 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
                 consumedPartialPrefix = if (rawPartial.isNotEmpty()) rawPartial else current.consumedPartialPrefix,
                 nextTokenIndex = tokenIndex + 1,
                 pendingCaptureCount = current.pendingCaptureCount + 1,
+                photosAwaitingContext = if (isTranscriptBehind) {
+                    current.photosAwaitingContext + tokenIndex
+                } else {
+                    current.photosAwaitingContext
+                },
                 isCapturingPhoto = true,
                 lastCapturedToken = tokenIndex
             )
@@ -608,7 +641,13 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
                 tokenIndex = draft.tokenIndex,
                 filePath = draft.filePath,
                 caption = draft.caption,
-                spokenContext = draft.spokenContext,
+                spokenContext = if (draft.tokenIndex in session.photosAwaitingContext) {
+                    TranscriptNormalizer.extractLastContextSnippet(
+                        session.transcriptText.substringBefore("[Image #${draft.tokenIndex}]")
+                    )
+                } else {
+                    draft.spokenContext
+                },
                 capturedAtMs = draft.capturedAtMs
             )
         }
@@ -620,7 +659,7 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun discardSession() {
-        stopRecordingAndTimer()
+        discardRecordingAndTimer()
         pendingPhotoJobs.toList().forEach { it.cancel() }
         pendingPhotoJobs.clear()
         val reportId = _captureSession.value.reportId
@@ -644,6 +683,12 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
         timerJob?.cancel()
         timerJob = null
         voiceEngine.stop()
+    }
+
+    private fun discardRecordingAndTimer() {
+        timerJob?.cancel()
+        timerJob = null
+        voiceEngine.stopAndDiscard()
     }
 
     // --- Report detail edits ---
@@ -799,7 +844,9 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
             modelManager.downloadModel(descriptor)
             if (modelManager.isModelInstalled(descriptor.id)) {
                 prefsRepository.setSelectedModelId(descriptor.id)
+                // The files may have been replaced under the same paths, so load them again.
                 voiceEngine.invalidateCachedModel()
+                preloadModel(descriptor.id)
             }
         }
     }

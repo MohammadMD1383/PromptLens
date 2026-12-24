@@ -42,7 +42,7 @@ fun RecoverDraftDialog(draft: CaptureDraft, onRecover: () -> Unit, onDiscard: ()
         title = { Text("یک ضبط ذخیره‌نشده پیدا شد") },
         text = {
             val preview = draft.transcript.take(140).ifBlank { "بدون متن" }
-            Text("برنامه پیش از ذخیره این ضبط بسته شد (${draft.photos.size} تصویر):\n\n$preview")
+            Text("برنامه پیش از ذخیره این ضبط بسته شد (${draft.photos.size} عکس):\n\n$preview")
         },
         confirmButton = {
             TextButton(onClick = onRecover, modifier = Modifier.testTag("recover_draft_button")) {

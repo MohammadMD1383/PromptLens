@@ -147,7 +147,7 @@ fun PhotoMarkupEditor(
                         Icon(Icons.Filled.Close, contentDescription = "بستن")
                     }
                     Text(
-                        text = "علامت‌گذاری تصویر",
+                        text = "علامت‌گذاری عکس",
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f)
                     )
@@ -176,7 +176,7 @@ fun PhotoMarkupEditor(
                 ) {
                     when (val state = picture) {
                         LoadedPicture.Loading -> CircularProgressIndicator()
-                        LoadedPicture.Failed -> Text("تصویر باز نشد")
+                        LoadedPicture.Failed -> Text("عکس باز نشد")
                         is LoadedPicture.Ready -> MarkupCanvas(
                             bitmap = state.bitmap,
                             strokes = strokes,

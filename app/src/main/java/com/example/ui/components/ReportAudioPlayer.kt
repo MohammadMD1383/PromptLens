@@ -149,7 +149,7 @@ fun ReportAudioPlayer(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.secondaryContainer,
         shape = MaterialTheme.shapes.extraLarge,
         modifier = modifier
             .fillMaxWidth()
@@ -197,7 +197,7 @@ fun ReportAudioPlayer(
                     text = "${AgentPromptFormatter.formatDuration(shownMs)} / " +
                         AgentPromptFormatter.formatDuration(player.durationMs.toLong()),
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.padding(start = 6.dp)
                 )
 
