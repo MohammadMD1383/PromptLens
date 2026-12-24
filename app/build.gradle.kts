@@ -63,7 +63,12 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      isReturnDefaultValues = true // Lets plain JUnit tests run code that calls android.util.Log.
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
