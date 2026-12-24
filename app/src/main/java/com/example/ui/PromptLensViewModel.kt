@@ -12,8 +12,11 @@ import com.example.asr.ShenavaModelManager
 import com.example.asr.TranscriptNormalizer
 import com.example.asr.VoiceCaptureMode
 import com.example.asr.VoiceEngineState
+import com.example.asr.WavHeaderRepair
 import com.example.data.local.AppPreferences
 import com.example.data.local.AsrLanguageMode
+import com.example.data.local.CaptureDraft
+import com.example.data.local.CaptureDraftStore
 import com.example.data.local.CapturedPhotoEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.PromptLensDatabase
@@ -23,23 +26,30 @@ import com.example.data.local.ReportRepository
 import com.example.data.local.ReportType
 import com.example.data.local.ReportWithPhotos
 import com.example.data.local.TargetAgent
+import com.example.media.MarkupStroke
 import android.graphics.Bitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -82,11 +92,26 @@ data class CaptureSessionState(
 ) {
     val totalPhotoBadgeCount: Int
         get() = photos.size + pendingCaptureCount
+
+    /** True once closing the recorder would throw something away. */
+    val hasContent: Boolean
+        get() = transcriptText.isNotBlank() || totalPhotoBadgeCount > 0 || elapsedMs > 0L
+}
+
+/** One-time events for the screen host. */
+sealed interface UiEvent {
+    data class OpenReport(val reportId: String) : UiEvent
+    data class ReportDeleted(val reportId: String) : UiEvent
+    data class Message(val text: String) : UiEvent
+    data object StartCapture : UiEvent
 }
 
 class PromptLensViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
+        private const val DRAFT_SAVE_INTERVAL_MS = 2000L
+        private const val MAX_SHARED_IMAGES = 20
+
         /**
          * Strips the already-committed portion of an active SpeechRecognizer utterance so tapping
          * the shutter mid-sentence never duplicates earlier words when speech continues.
@@ -166,7 +191,14 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
     private var downloadJob: Job? = null
     private val pendingPhotoJobs = java.util.concurrent.CopyOnWriteArrayList<Job>()
 
+    private val _events = Channel<UiEvent>(Channel.BUFFERED)
+    val events: Flow<UiEvent> = _events.receiveAsFlow()
+
+    /** Deleted reports stay on disk until the chance to undo has passed. */
+    private val pendingDeletes = MutableStateFlow<Set<String>>(emptySet())
+
     val reports: StateFlow<List<ReportWithPhotos>> = reportRepository.allReports
+        .combine(pendingDeletes) { all, hidden -> all.filterNot { it.report.id in hidden } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val preferences: StateFlow<AppPreferences> = prefsRepository.preferencesFlow
@@ -190,6 +222,100 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
         preloadMarker = File(application.noBackupFilesDir, "asr_preload_in_progress")
     )
     val voiceEngineState: StateFlow<VoiceEngineState> = voiceEngine.state
+
+    private val draftStore = CaptureDraftStore(File(application.filesDir, "reports"))
+    private val draftMutex = Mutex()
+    private var lastWrittenDraft: CaptureDraft? = null
+
+    private val _recoverableDraft = MutableStateFlow<CaptureDraft?>(null)
+
+    /** A recording that was never saved because the app was closed or crashed. */
+    val recoverableDraft: StateFlow<CaptureDraft?> = _recoverableDraft.asStateFlow()
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            findRecoverableDraft()
+            _captureSession
+                .map { session -> session.reportId.takeIf { session.sessionStarted } }
+                .distinctUntilChanged()
+                .collectLatest { activeId ->
+                    while (activeId != null) {
+                        delay(DRAFT_SAVE_INTERVAL_MS)
+                        writeDraft(activeId)
+                    }
+                }
+        }
+    }
+
+    private suspend fun findRecoverableDraft() {
+        draftMutex.withLock {
+            var draft = draftStore.findLatest()
+            while (draft != null && reportRepository.getReport(draft.reportId) != null) {
+                // The report was saved, and the app closed just before the draft was removed.
+                draftStore.delete(draft.reportId)
+                draft = draftStore.findLatest()
+            }
+            _recoverableDraft.value = draft
+        }
+    }
+
+    private suspend fun writeDraft(reportId: String) = draftMutex.withLock {
+        val session = _captureSession.value
+        if (!session.sessionStarted || session.reportId != reportId || !session.hasContent) return@withLock
+        val unsaved = extractUnconsumedPartial(voiceEngineState.value.partialText, session.consumedPartialPrefix)
+        val draft = CaptureDraft(
+            reportId = session.reportId,
+            reportType = session.reportType.name,
+            priority = session.priority.name,
+            languageMode = session.languageMode.name,
+            transcript = "${session.transcriptText.trimEnd()} $unsaved".trim(),
+            elapsedMs = session.elapsedMs,
+            audioFilePath = session.audioFilePath,
+            photos = session.photos.map {
+                CaptureDraft.Photo(it.id, it.tokenIndex, it.filePath, it.capturedAtMs, it.spokenContext, it.caption)
+            }
+        )
+        if (draft != lastWrittenDraft) {
+            runCatching { draftStore.write(draft) }.onSuccess { lastWrittenDraft = draft }
+        }
+    }
+
+    fun requestCapture() {
+        _events.trySend(UiEvent.StartCapture)
+    }
+
+    fun recoverDraft() {
+        val draft = _recoverableDraft.value ?: return
+        _recoverableDraft.value = null
+        viewModelScope.launch {
+            draft.audioFilePath?.let { path ->
+                withContext(Dispatchers.IO) { runCatching { WavHeaderRepair.repair(File(path)) } }
+            }
+            val reportId = saveSession(
+                CaptureSessionState(
+                    reportId = draft.reportId,
+                    reportType = ReportType.fromRaw(draft.reportType),
+                    priority = ReportPriority.fromRaw(draft.priority),
+                    languageMode = AsrLanguageMode.fromRaw(draft.languageMode),
+                    transcriptText = draft.transcript,
+                    photos = draft.photos.map {
+                        SessionPhotoDraft(it.id, it.tokenIndex, it.filePath, it.capturedAtMs, it.spokenContext, it.caption)
+                    },
+                    elapsedMs = draft.elapsedMs,
+                    audioFilePath = draft.audioFilePath
+                )
+            )
+            _events.send(UiEvent.OpenReport(reportId))
+        }
+    }
+
+    fun discardDraft() {
+        val draft = _recoverableDraft.value ?: return
+        _recoverableDraft.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            draftMutex.withLock { draftStore.deleteWithMedia(draft.reportId) }
+        }
+    }
 
     init {
         // Load the speech model before the user reaches the recorder, and again when it changes.
@@ -467,8 +593,14 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
         timerJob = null
         voiceEngine.stopAndAwaitFlush()
         pendingPhotoJobs.toList().joinAll()
-        val session = _captureSession.value
+        val reportId = saveSession(_captureSession.value)
+        _captureSession.update { it.copy(sessionStarted = false) }
+        return reportId
+    }
+
+    private suspend fun saveSession(session: CaptureSessionState): String {
         val prefs = preferences.value
+        val audioFile = session.audioFilePath?.let(::File)?.takeIf { it.length() > WavHeaderRepair.HEADER_BYTES }
         val normalized = TranscriptNormalizer.normalize(
             raw = session.transcriptText,
             enablePersianHalfSpace = prefs.normalizePersianHalfSpace
@@ -497,7 +629,7 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
             asrModelUsed = engineLabel,
             transcriptWithTokens = normalized,
             reporterName = prefs.defaultReporterName,
-            audioFilePath = session.audioFilePath?.takeIf { File(it).exists() },
+            audioFilePath = audioFile?.absolutePath,
             durationMs = session.elapsedMs,
             createdAt = now,
             updatedAt = now
@@ -520,6 +652,9 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
             )
         }
         reportRepository.saveReportWithPhotos(reportEntity, photoEntities)
+        withContext(Dispatchers.IO) {
+            draftMutex.withLock { draftStore.delete(session.reportId) }
+        }
         return session.reportId
     }
 
@@ -528,13 +663,10 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
         pendingPhotoJobs.toList().forEach { it.cancel() }
         pendingPhotoJobs.clear()
         val reportId = _captureSession.value.reportId
-        viewModelScope.launch {
-            runCatching {
-                File(File(getApplication<Application>().filesDir, "reports"), reportId)
-                    .deleteRecursively()
-            }
-        }
         _captureSession.value = CaptureSessionState()
+        viewModelScope.launch(Dispatchers.IO) {
+            draftMutex.withLock { draftStore.deleteWithMedia(reportId) }
+        }
     }
 
     private fun startElapsedTimer() {
@@ -561,9 +693,82 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
 
     // --- Report detail edits ---
 
-    fun updateReport(report: ReportEntity) {
+    fun editReport(reportId: String, transform: (ReportEntity) -> ReportEntity) {
         viewModelScope.launch {
-            reportRepository.updateReport(report)
+            reportRepository.editReport(reportId, transform)
+        }
+    }
+
+    fun setReportDone(reportId: String, isDone: Boolean) {
+        viewModelScope.launch {
+            reportRepository.setReportDone(reportId, isDone)
+        }
+    }
+
+    fun savePhotoMarkup(photo: CapturedPhotoEntity, strokes: List<MarkupStroke>) {
+        viewModelScope.launch {
+            reportRepository.saveMarkup(photo, strokes)
+                .onSuccess { _events.send(UiEvent.Message("علامت‌گذاری ذخیره شد")) }
+                .onFailure { _events.send(UiEvent.Message("علامت‌گذاری ذخیره نشد")) }
+        }
+    }
+
+    fun removePhotoMarkup(photo: CapturedPhotoEntity) {
+        viewModelScope.launch {
+            reportRepository.removeMarkup(photo)
+            _events.send(UiEvent.Message("تصویر اصلی برگردانده شد"))
+        }
+    }
+
+    /**
+     * Takes screenshots and text shared from another app. They join the open recording if there is
+     * one, and otherwise become a new report.
+     */
+    fun importShared(uris: List<Uri>, text: String) {
+        val images = uris.take(MAX_SHARED_IMAGES)
+        if (_captureSession.value.sessionStarted) {
+            if (text.isNotBlank()) appendManualNote(text)
+            images.forEach(::attachGalleryPhotoToSession)
+            return
+        }
+        viewModelScope.launch {
+            // The preferences state may not be loaded yet when a share is what opened the app.
+            val prefs = prefsRepository.preferencesFlow.first()
+            val reportId = UUID.randomUUID().toString()
+            val photos = mutableListOf<CapturedPhotoEntity>()
+            images.forEach { uri ->
+                val index = photos.size + 1
+                reportRepository.copyUriToReportPhoto(reportId, index, uri).onSuccess { file ->
+                    photos += CapturedPhotoEntity(
+                        id = UUID.randomUUID().toString(),
+                        reportId = reportId,
+                        tokenIndex = index,
+                        filePath = file.absolutePath,
+                        capturedAtMs = CapturedPhotoEntity.NOT_IN_RECORDING
+                    )
+                }
+            }
+            if (photos.isEmpty() && text.isBlank()) {
+                _events.send(UiEvent.Message("تصویر اشتراک‌گذاری‌شده خوانده نشد"))
+                return@launch
+            }
+            val tokens = photos.joinToString(" ") { "[Image #${it.tokenIndex}]" }
+            val transcript = "${text.trim()} $tokens".trim()
+            reportRepository.saveReportWithPhotos(
+                ReportEntity(
+                    id = reportId,
+                    title = TranscriptNormalizer.buildSmartTitle(transcript, "گزارش جدید (${photos.size} تصویر)"),
+                    targetAgent = prefs.defaultAgent.name,
+                    languageMode = prefs.defaultLanguage.name,
+                    asrModelUsed = "None (shared from another app)",
+                    transcriptWithTokens = transcript,
+                    reporterName = prefs.defaultReporterName
+                ),
+                photos
+            )
+            _events.send(UiEvent.OpenReport(reportId))
+            val skipped = uris.size - photos.size
+            if (skipped > 0) _events.send(UiEvent.Message("$skipped تصویر اضافه نشد"))
         }
     }
 
@@ -577,10 +782,12 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             reportRepository.deletePhoto(photo)
             val tokenPattern = Regex("""\s*\[Image #${photo.tokenIndex}]\s*""")
-            val updatedTranscript = tokenPattern.replace(report.transcriptWithTokens, " ")
-                .replace(Regex("""[ \t]{2,}"""), " ")
-                .trim()
-            reportRepository.updateReport(report.copy(transcriptWithTokens = updatedTranscript))
+            reportRepository.editReport(report.id) { current ->
+                val updatedTranscript = tokenPattern.replace(current.transcriptWithTokens, " ")
+                    .replace(Regex("""[ \t]{2,}"""), " ")
+                    .trim()
+                current.copy(transcriptWithTokens = updatedTranscript)
+            }
         }
     }
 
@@ -594,18 +801,31 @@ class PromptLensViewModel(application: Application) : AndroidViewModel(applicati
                     tokenIndex = nextIdx,
                     file = file
                 )
-                val base = reportWithPhotos.report.transcriptWithTokens.trimEnd()
-                val appended = if (base.isBlank()) "[Image #$nextIdx]" else "$base [Image #$nextIdx]"
-                reportRepository.updateReport(
-                    reportWithPhotos.report.copy(transcriptWithTokens = appended)
-                )
+                reportRepository.editReport(reportWithPhotos.report.id) { current ->
+                    val base = current.transcriptWithTokens.trimEnd()
+                    current.copy(transcriptWithTokens = "$base [Image #$nextIdx]".trimStart())
+                }
+            }.onFailure {
+                _events.send(UiEvent.Message("تصویر خوانده نشد"))
             }
         }
     }
 
+    /** Hides the report and offers an undo. [confirmDelete] removes it for good. */
     fun deleteReport(reportId: String) {
+        pendingDeletes.update { it + reportId }
+        _events.trySend(UiEvent.ReportDeleted(reportId))
+    }
+
+    fun undoDelete(reportId: String) {
+        pendingDeletes.update { it - reportId }
+    }
+
+    fun confirmDelete(reportId: String) {
+        if (reportId !in pendingDeletes.value) return
         viewModelScope.launch {
             reportRepository.deleteReport(reportId)
+            pendingDeletes.update { it - reportId }
         }
     }
 

@@ -21,11 +21,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.Settings
@@ -93,7 +95,8 @@ import java.io.File
 private enum class HomeFilter(val label: Int, val type: ReportType?) {
     ALL(R.string.filter_all, null),
     BUG(R.string.filter_bug, ReportType.BUG),
-    FEATURE(R.string.filter_feature, ReportType.FEATURE)
+    FEATURE(R.string.filter_feature, ReportType.FEATURE),
+    DONE(R.string.filter_done, null)
 }
 
 @Composable
@@ -106,6 +109,7 @@ fun ReportsHomeScreen(
     onOpenReport: (String) -> Unit,
     onOpenModelHub: () -> Unit,
     onDeleteReport: (String) -> Unit,
+    onSetReportDone: (String, Boolean) -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -118,6 +122,7 @@ fun ReportsHomeScreen(
         val query = searchQuery.trim()
         reports.filter { item ->
             (filter.type == null || item.report.type == filter.type?.name) &&
+                (filter != HomeFilter.DONE || item.report.isDone) &&
                 (
                     query.isEmpty() ||
                         item.report.title.contains(query, ignoreCase = true) ||
@@ -126,8 +131,17 @@ fun ReportsHomeScreen(
                     )
         }
     }
-    val reportsByDay = remember(visibleReports) {
-        visibleReports.groupBy { dayLabel(it.report.updatedAt) }
+    val filterLabels = HomeFilter.entries.associateWith { stringResource(it.label) }
+    val doneLabel = filterLabels.getValue(HomeFilter.DONE)
+    val reportsByDay = remember(visibleReports, filter, doneLabel) {
+        if (filter == HomeFilter.DONE) {
+            visibleReports.groupBy { dayLabel(it.report.updatedAt) }
+        } else {
+            // Finished reports go into one group below everything that is still open.
+            val (done, open) = visibleReports.partition { it.report.isDone }
+            open.groupBy { dayLabel(it.report.updatedAt) } +
+                if (done.isEmpty()) emptyMap() else mapOf(doneLabel to done)
+        }
     }
 
     val listState = rememberLazyListState()
@@ -186,7 +200,7 @@ fun ReportsHomeScreen(
                         ExpressiveSegmentedPill(
                             items = HomeFilter.entries,
                             selectedItem = filter,
-                            labelProvider = { context.getString(it.label) },
+                            labelProvider = { filterLabels.getValue(it) },
                             onSelect = { filter = it },
                             testTagPrefix = "home_filter"
                         )
@@ -246,6 +260,7 @@ fun ReportsHomeScreen(
                                 ReportExporter.sharePromptAndPhotos(context, item, agent)
                                     .onFailure { onShowMessage("اشتراک‌گذاری باز نشد. دوباره تلاش کنید.") }
                             },
+                            onToggleDone = { onSetReportDone(item.report.id, !item.report.isDone) },
                             onDelete = { onDeleteReport(item.report.id) },
                             modifier = Modifier.animateItem()
                         )
@@ -366,6 +381,7 @@ private fun ReportRow(
     onClick: () -> Unit,
     onCopyPrompt: () -> Unit,
     onShareBundle: () -> Unit,
+    onToggleDone: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -466,6 +482,19 @@ private fun ReportRow(
                                 onClick = {
                                     menuOpen = false
                                     onShareBundle()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (report.isDone) "باز کردن دوباره" else "انجام شد") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (report.isDone) Icons.Outlined.Replay else Icons.Outlined.CheckCircle,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    onToggleDone()
                                 }
                             )
                             DropdownMenuItem(

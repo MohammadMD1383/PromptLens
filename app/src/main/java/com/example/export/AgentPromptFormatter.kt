@@ -94,9 +94,9 @@ object AgentPromptFormatter {
                 appendLine("  <attachments>")
                 photos.forEach { photo ->
                     val relPath = "./${attachmentRelativePath(photo)}"
-                    val timeLabel = formatDuration(photo.capturedAtMs)
+                    val time = photo.recordingPositionMs?.let { " (at ${formatDuration(it)})" }.orEmpty()
                     val note = photo.caption.ifBlank { photo.spokenContext }.ifBlank { "Captured in context" }
-                    appendLine("    - [Image #${photo.tokenIndex}] -> $relPath (at $timeLabel) | $note")
+                    appendLine("    - [Image #${photo.tokenIndex}] -> $relPath$time | $note")
                 }
                 appendLine("  </attachments>")
             }
@@ -162,9 +162,9 @@ object AgentPromptFormatter {
                 appendLine("## Visual Evidence Index")
                 photos.forEach { photo ->
                     val rel = attachmentRelativePath(photo)
-                    val timeLabel = formatDuration(photo.capturedAtMs)
+                    val time = photo.recordingPositionMs?.let { " · ${formatDuration(it)}" }.orEmpty()
                     val note = photo.caption.ifBlank { photo.spokenContext }.ifBlank { "Captured live" }
-                    appendLine("- `@$rel` (Image #${photo.tokenIndex} · $timeLabel): $note")
+                    appendLine("- `@$rel` (Image #${photo.tokenIndex}$time): $note")
                 }
             }
             appendLine()
@@ -204,9 +204,9 @@ object AgentPromptFormatter {
                 appendLine()
                 appendLine("### Attachments")
                 photos.forEach { photo ->
-                    val timeLabel = formatDuration(photo.capturedAtMs)
+                    val time = photo.recordingPositionMs?.let { " (${formatDuration(it)})" }.orEmpty()
                     val note = photo.caption.ifBlank { photo.spokenContext }.ifBlank { "Screenshot" }
-                    appendLine("${photo.tokenIndex}. `attachments/img_%02d.jpg` ($timeLabel) — $note".format(Locale.US, photo.tokenIndex))
+                    appendLine("${photo.tokenIndex}. `${attachmentRelativePath(photo)}`$time — $note")
                 }
             }
         }

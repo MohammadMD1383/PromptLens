@@ -53,6 +53,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ui.PromptLensViewModel
+import com.example.ui.components.DiscardCaptureDialog
 import com.example.ui.theme.PromptLensTheme
 import java.util.concurrent.Executors
 import kotlinx.coroutines.delay
@@ -194,9 +195,35 @@ fun CaptureStudioScreen(
         }
     }
 
-    BackHandler {
+    var confirmDiscard by remember { mutableStateOf(false) }
+
+    fun discardAndClose() {
         viewModel.discardSession()
         onCloseDiscard()
+    }
+
+    fun requestClose() {
+        if (isSaving) return
+        if (session.hasContent || voiceState.isListening) confirmDiscard = true else discardAndClose()
+    }
+
+    fun saveAndClose() {
+        if (isSaving) return
+        isSaving = true
+        scope.launch { onSessionFinished(viewModel.finishAndSaveSession()) }
+    }
+
+    BackHandler(onBack = ::requestClose)
+
+    if (confirmDiscard) {
+        DiscardCaptureDialog(
+            onKeepRecording = { confirmDiscard = false },
+            onSave = {
+                confirmDiscard = false
+                saveAndClose()
+            },
+            onDiscard = ::discardAndClose
+        )
     }
 
     fun triggerCapturePhoto() {
@@ -368,10 +395,7 @@ fun CaptureStudioScreen(
                 zoomRatio = zoomRatio,
                 isSaving = isSaving,
                 actions = StudioActions(
-                    onClose = {
-                        viewModel.discardSession()
-                        onCloseDiscard()
-                    },
+                    onClose = ::requestClose,
                     onToggleTorch = {
                         torchEnabled = !torchEnabled
                         boundCamera?.cameraControl?.enableTorch(torchEnabled)
@@ -409,12 +433,7 @@ fun CaptureStudioScreen(
                     },
                     onDownloadModel = viewModel::downloadRecommendedShenavaModel,
                     onCancelDownload = viewModel::cancelDownload,
-                    onFinish = {
-                        if (!isSaving) {
-                            isSaving = true
-                            scope.launch { onSessionFinished(viewModel.finishAndSaveSession()) }
-                        }
-                    }
+                    onFinish = ::saveAndClose
                 )
             )
         }

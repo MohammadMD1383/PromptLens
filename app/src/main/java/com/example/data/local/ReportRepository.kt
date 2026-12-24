@@ -2,11 +2,13 @@ package com.example.data.local
 
 import android.content.Context
 import android.net.Uri
+import com.example.media.ImageFiles
+import com.example.media.MarkupStroke
+import com.example.media.PhotoMarkup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 import java.util.UUID
 
 class ReportRepository(
@@ -45,11 +47,7 @@ class ReportRepository(
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val outFile = createPhotoFile(reportId, tokenIndex)
-            context.contentResolver.openInputStream(sourceUri)?.use { input ->
-                FileOutputStream(outFile).use { output ->
-                    input.copyTo(output)
-                }
-            } ?: error("Cannot read selected image")
+            ImageFiles.importAsJpeg(outFile) { context.contentResolver.openInputStream(sourceUri) }
             outFile
         }
     }
@@ -61,8 +59,13 @@ class ReportRepository(
         dao.saveReportWithPhotos(report, photos)
     }
 
-    suspend fun updateReport(report: ReportEntity) {
-        dao.updateReport(report.copy(updatedAt = System.currentTimeMillis()))
+    suspend fun editReport(reportId: String, transform: (ReportEntity) -> ReportEntity) {
+        dao.editReport(reportId) { transform(it).copy(updatedAt = System.currentTimeMillis()) }
+    }
+
+    /** Leaves updatedAt alone, so finishing a report doesn't move it to the top of the list. */
+    suspend fun setReportDone(reportId: String, isDone: Boolean) {
+        dao.setReportDone(reportId, isDone)
     }
 
     suspend fun addPhotoToExistingReport(
@@ -79,7 +82,7 @@ class ReportRepository(
             filePath = file.absolutePath,
             caption = caption,
             spokenContext = spokenContext,
-            capturedAtMs = System.currentTimeMillis()
+            capturedAtMs = CapturedPhotoEntity.NOT_IN_RECORDING
         )
         dao.upsertPhoto(photo)
         return photo
@@ -93,7 +96,32 @@ class ReportRepository(
         dao.deletePhotoById(photo.id)
         withContext(Dispatchers.IO) {
             runCatching { File(photo.filePath).delete() }
+            photo.originalFilePath?.let { runCatching { File(it).delete() } }
         }
+    }
+
+    /** Saves the marks into a new picture and keeps the original, so they can be taken off again. */
+    suspend fun saveMarkup(
+        photo: CapturedPhotoEntity,
+        strokes: List<MarkupStroke>
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val source = ImageFiles.decodeUpright(File(photo.filePath)) ?: error("Cannot read image")
+            val marked = PhotoMarkup.flatten(source, strokes)
+            source.recycle()
+            // A new name, because image caches key on the path.
+            val outFile = File(createReportDir(photo.reportId), "img_${UUID.randomUUID()}.jpg")
+            ImageFiles.writeJpeg(marked, outFile)
+            marked.recycle()
+            dao.updatePhotoFile(photo.id, outFile.absolutePath, photo.originalFilePath ?: photo.filePath)
+            if (photo.originalFilePath != null) File(photo.filePath).delete()
+        }
+    }
+
+    suspend fun removeMarkup(photo: CapturedPhotoEntity) {
+        val original = photo.originalFilePath ?: return
+        dao.updatePhotoFile(photo.id, original, null)
+        withContext(Dispatchers.IO) { File(photo.filePath).delete() }
     }
 
     suspend fun deleteReport(reportId: String) {

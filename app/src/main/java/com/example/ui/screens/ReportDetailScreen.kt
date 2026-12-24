@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.media.MediaPlayer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -30,26 +29,26 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -103,13 +102,14 @@ import com.example.ui.PromptLensViewModel
 import com.example.ui.components.ExpressiveSegmentedPill
 import com.example.ui.components.InlineTranscriptView
 import com.example.ui.components.PhotoIndexTag
-import com.example.ui.components.durationLabel
+import com.example.ui.components.PhotoMarkupEditor
+import com.example.ui.components.ReportAudioPlayer
 import com.example.ui.components.icon
 import com.example.ui.components.toPersianDigits
 import com.example.ui.theme.JetBrainsMonoFamily
+import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
 
 /** The fields a person types in. Kept apart from the stored report until typing pauses. */
 private data class DetailDraft(val title: String, val module: String, val reporter: String) {
@@ -159,13 +159,20 @@ fun ReportDetailScreen(
     }
     var transcriptDraft by remember(report.id) { mutableStateOf<String?>(null) }
     var inspectedPhoto by remember { mutableStateOf<CapturedPhotoEntity?>(null) }
+    var markupPhoto by remember { mutableStateOf<CapturedPhotoEntity?>(null) }
     var isExportingZip by remember { mutableStateOf(false) }
 
     val latestReport by rememberUpdatedState(report)
     val latestDraft by rememberUpdatedState(draft)
     fun saveDraft() {
-        val edited = latestDraft.applyTo(latestReport)
-        if (edited != latestReport) viewModel.updateReport(edited)
+        val typed = latestDraft
+        if (typed.applyTo(latestReport) != latestReport) viewModel.editReport(report.id, typed::applyTo)
+    }
+
+    /** Applies a change on top of what is stored, together with any text not saved yet. */
+    fun editReport(change: (ReportEntity) -> ReportEntity) {
+        val typed = latestDraft
+        viewModel.editReport(report.id) { change(typed.applyTo(it)) }
     }
     LaunchedEffect(draft) {
         delay(400L)
@@ -208,9 +215,22 @@ fun ReportDetailScreen(
                 },
                 actions = {
                     IconButton(
+                        onClick = { viewModel.setReportDone(report.id, !report.isDone) },
+                        modifier = Modifier.testTag("detail_toggle_done_btn")
+                    ) {
+                        Icon(
+                            if (report.isDone) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
+                            contentDescription = if (report.isDone) "باز کردن دوبارهٔ گزارش" else "انجام شد",
+                            tint = if (report.isDone) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    IconButton(
                         onClick = {
                             viewModel.deleteReport(report.id)
-                            onShowMessage("گزارش حذف شد")
                             onBack()
                         },
                         modifier = Modifier.testTag("detail_delete_report_btn")
@@ -249,7 +269,7 @@ fun ReportDetailScreen(
                             items = ReportType.entries,
                             selectedItem = ReportType.fromRaw(report.type),
                             labelProvider = { it.labelFa },
-                            onSelect = { viewModel.updateReport(currentReport.copy(type = it.name)) },
+                            onSelect = { editReport { stored -> stored.copy(type = it.name) } },
                             iconProvider = { it.icon },
                             containerColor = MaterialTheme.colorScheme.surfaceContainer,
                             testTagPrefix = "detail_type"
@@ -259,7 +279,7 @@ fun ReportDetailScreen(
                             items = ReportPriority.entries.reversed(),
                             selectedItem = ReportPriority.fromRaw(report.priority),
                             labelProvider = { it.labelFa },
-                            onSelect = { viewModel.updateReport(currentReport.copy(priority = it.name)) },
+                            onSelect = { editReport { stored -> stored.copy(priority = it.name) } },
                             containerColor = MaterialTheme.colorScheme.surfaceContainer,
                             testTagPrefix = "detail_priority"
                         )
@@ -269,7 +289,11 @@ fun ReportDetailScreen(
                 val audioPath = report.audioFilePath
                 if (!audioPath.isNullOrBlank() && File(audioPath).exists()) {
                     item(key = "audio_bar") {
-                        AudioBar(audioPath, report.durationMs, onShowMessage)
+                        ReportAudioPlayer(
+                            audioPath = audioPath,
+                            photos = photos,
+                            onError = { onShowMessage("صدا پخش نشد") }
+                        )
                     }
                 }
 
@@ -282,8 +306,8 @@ fun ReportDetailScreen(
                         onDraftChange = { transcriptDraft = it },
                         onCancel = { transcriptDraft = null },
                         onSave = {
-                            transcriptDraft?.let {
-                                viewModel.updateReport(currentReport.copy(transcriptWithTokens = it.trim()))
+                            transcriptDraft?.let { text ->
+                                editReport { stored -> stored.copy(transcriptWithTokens = text.trim()) }
                             }
                             transcriptDraft = null
                         },
@@ -335,7 +359,7 @@ fun ReportDetailScreen(
                         prompt = formattedPrompt,
                         selectedAgent = selectedAgent,
                         onSelectAgent = {
-                            viewModel.updateReport(currentReport.copy(targetAgent = it.name))
+                            editReport { stored -> stored.copy(targetAgent = it.name) }
                         }
                     )
                 }
@@ -411,6 +435,14 @@ fun ReportDetailScreen(
         PhotoInspectorDialog(
             photo = photo,
             onDismiss = { inspectedPhoto = null },
+            onMarkup = {
+                inspectedPhoto = null
+                markupPhoto = photo
+            },
+            onRemoveMarkup = {
+                inspectedPhoto = null
+                viewModel.removePhotoMarkup(photo)
+            },
             onSaveCaption = { newCaption ->
                 viewModel.updatePhotoCaption(photo.id, newCaption)
                 onShowMessage("توضیح عکس ذخیره شد")
@@ -419,6 +451,17 @@ fun ReportDetailScreen(
                 viewModel.deletePhotoFromReport(currentReport, photo)
                 inspectedPhoto = null
                 onShowMessage("عکس حذف شد")
+            }
+        )
+    }
+
+    markupPhoto?.let { photo ->
+        PhotoMarkupEditor(
+            photoPath = photo.filePath,
+            onDismiss = { markupPhoto = null },
+            onSave = { strokes ->
+                viewModel.savePhotoMarkup(photo, strokes)
+                markupPhoto = null
             }
         )
     }
@@ -484,61 +527,6 @@ private fun TitleField(title: String, onTitleChange: (String) -> Unit) {
             .semantics { contentDescription = "عنوان گزارش" }
             .testTag("detail_title_input")
     )
-}
-
-@Composable
-private fun AudioBar(audioPath: String, durationMs: Long, onShowMessage: (String) -> Unit) {
-    var isPlaying by remember { mutableStateOf(false) }
-    var player by remember { mutableStateOf<MediaPlayer?>(null) }
-    DisposableEffect(audioPath) {
-        onDispose {
-            runCatching { player?.release() }
-            player = null
-        }
-    }
-
-    Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        shape = MaterialTheme.shapes.extraLarge,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            FilledIconButton(
-                onClick = {
-                    if (isPlaying) {
-                        runCatching { player?.pause() }
-                        isPlaying = false
-                    } else {
-                        runCatching {
-                            val current = player ?: MediaPlayer().apply {
-                                setDataSource(audioPath)
-                                prepare()
-                                setOnCompletionListener { isPlaying = false }
-                            }.also { player = it }
-                            current.start()
-                            isPlaying = true
-                        }.onFailure { onShowMessage("صدا پخش نشد") }
-                    }
-                },
-                shapes = IconButtonDefaults.shapes(),
-                modifier = Modifier.size(56.dp)
-            ) {
-                Icon(
-                    if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (isPlaying) "توقف پخش" else "پخش صدا",
-                    modifier = Modifier.size(28.dp)
-                )
-            }
-            Column {
-                Text("صدای ضبط‌شده", style = MaterialTheme.typography.titleMediumEmphasized)
-                Text(durationLabel(durationMs), style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-    }
 }
 
 @Composable
@@ -726,6 +714,8 @@ private fun PromptCard(
 private fun PhotoInspectorDialog(
     photo: CapturedPhotoEntity,
     onDismiss: () -> Unit,
+    onMarkup: () -> Unit,
+    onRemoveMarkup: () -> Unit,
     onSaveCaption: (String) -> Unit,
     onDelete: () -> Unit
 ) {
@@ -765,6 +755,18 @@ private fun PhotoInspectorDialog(
                         .clip(MaterialTheme.shapes.large)
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = onMarkup, modifier = Modifier.testTag("photo_markup_btn")) {
+                        Icon(Icons.Outlined.Draw, contentDescription = null, Modifier.size(18.dp))
+                        Text("علامت‌گذاری", Modifier.padding(start = 6.dp))
+                    }
+                    if (photo.originalFilePath != null) {
+                        TextButton(onClick = onRemoveMarkup, modifier = Modifier.testTag("photo_restore_btn")) {
+                            Icon(Icons.Outlined.Restore, contentDescription = null, Modifier.size(18.dp))
+                            Text("عکس اصلی", Modifier.padding(start = 6.dp))
+                        }
+                    }
+                }
                 if (photo.spokenContext.isNotBlank()) {
                     Text(
                         "هنگام عکس گفتید: «${photo.spokenContext}»",

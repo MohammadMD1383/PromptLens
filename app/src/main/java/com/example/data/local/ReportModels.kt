@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -66,7 +67,8 @@ data class ReportEntity(
     val audioFilePath: String? = null,
     val durationMs: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "0") val isDone: Boolean = false
 )
 
 @Entity(
@@ -88,8 +90,22 @@ data class CapturedPhotoEntity(
     val filePath: String,
     val caption: String = "",
     val spokenContext: String = "",
-    val capturedAtMs: Long = 0L
-)
+    /** Position in the recording, or [NOT_IN_RECORDING] for a photo added outside of one. */
+    val capturedAtMs: Long = 0L,
+    /** The untouched picture, set once [filePath] points to a marked-up copy. */
+    val originalFilePath: String? = null
+) {
+    /** Null when the photo has no place in the recording. */
+    val recordingPositionMs: Long?
+        get() = capturedAtMs.takeIf { it in 0L until MAX_RECORDING_MS }
+
+    companion object {
+        const val NOT_IN_RECORDING = -1L
+
+        // Photos added to a saved report used to store the wall-clock time here instead.
+        private const val MAX_RECORDING_MS = 24L * 60L * 60L * 1000L
+    }
+}
 
 data class ReportWithPhotos(
     @Embedded val report: ReportEntity,
