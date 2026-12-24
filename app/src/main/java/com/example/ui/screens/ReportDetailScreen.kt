@@ -6,18 +6,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,33 +25,32 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
-import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderZip
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -65,21 +62,27 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -90,6 +93,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.CapturedPhotoEntity
+import com.example.data.local.ReportEntity
 import com.example.data.local.ReportPriority
 import com.example.data.local.ReportType
 import com.example.data.local.TargetAgent
@@ -98,15 +102,25 @@ import com.example.export.ReportExporter
 import com.example.ui.PromptLensViewModel
 import com.example.ui.components.ExpressiveSegmentedPill
 import com.example.ui.components.InlineTranscriptView
+import com.example.ui.components.PhotoIndexTag
+import com.example.ui.components.durationLabel
+import com.example.ui.components.icon
+import com.example.ui.components.toPersianDigits
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.SoftSageAccent
-import com.example.ui.theme.StudioScrim
-import com.example.ui.theme.TerminalInnerSurface
-import com.example.ui.theme.TerminalSurface
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** The fields a person types in. Kept apart from the stored report until typing pauses. */
+private data class DetailDraft(val title: String, val module: String, val reporter: String) {
+    fun applyTo(report: ReportEntity) = report.copy(
+        title = title.ifBlank { report.title },
+        moduleTag = module.trim(),
+        reporterName = reporter.trim()
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ReportDetailScreen(
     reportId: String,
@@ -125,58 +139,45 @@ fun ReportDetailScreen(
 
     val data = reportWithPhotos
     if (data == null) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("در حال بارگذاری…", style = MaterialTheme.typography.bodyMedium)
-        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surfaceContainer),
+            contentAlignment = Alignment.Center
+        ) { LoadingIndicator() }
         return
     }
 
     val report = data.report
     val photos = data.sortedPhotos
+    val selectedAgent = TargetAgent.fromRaw(report.targetAgent)
 
-    var selectedAgent by remember(report.id, report.targetAgent) {
-        mutableStateOf(TargetAgent.fromRaw(report.targetAgent))
+    // Keyed on the id only. Resetting the fields on every database write drops letters
+    // when someone types quickly.
+    var draft by remember(report.id) {
+        mutableStateOf(DetailDraft(report.title, report.moduleTag, report.reporterName))
     }
-    var titleText by remember(report.id, report.title) { mutableStateOf(report.title) }
-    var moduleTag by remember(report.id, report.moduleTag) { mutableStateOf(report.moduleTag) }
-    var reporterName by remember(report.id, report.reporterName) { mutableStateOf(report.reporterName) }
-    var transcriptDraft by remember(report.id, report.transcriptWithTokens) {
-        mutableStateOf(report.transcriptWithTokens)
-    }
-    var isEditingTranscript by remember { mutableStateOf(false) }
+    var transcriptDraft by remember(report.id) { mutableStateOf<String?>(null) }
     var inspectedPhoto by remember { mutableStateOf<CapturedPhotoEntity?>(null) }
     var isExportingZip by remember { mutableStateOf(false) }
 
-    var isPlayingAudio by remember { mutableStateOf(false) }
-    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
-
-    DisposableEffect(report.audioFilePath) {
-        onDispose {
-            runCatching {
-                mediaPlayer?.stop()
-                mediaPlayer?.release()
-            }
-            mediaPlayer = null
-        }
+    val latestReport by rememberUpdatedState(report)
+    val latestDraft by rememberUpdatedState(draft)
+    fun saveDraft() {
+        val edited = latestDraft.applyTo(latestReport)
+        if (edited != latestReport) viewModel.updateReport(edited)
     }
-
-    val addPhotoLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.attachGalleryPhotoToReport(data, uri)
-            onShowMessage("اسکرین‌شات جدید اضافه و داخل متن لینک شد")
-        }
+    LaunchedEffect(draft) {
+        delay(400L)
+        saveDraft()
     }
+    DisposableEffect(report.id) { onDispose { saveDraft() } }
 
-    val previewData = remember(data, titleText, moduleTag, reporterName, transcriptDraft, selectedAgent) {
+    val currentReport = draft.applyTo(report)
+    val previewData = remember(data, currentReport, transcriptDraft) {
         data.copy(
-            report = report.copy(
-                title = titleText.ifBlank { report.title },
-                moduleTag = moduleTag,
-                reporterName = reporterName,
-                transcriptWithTokens = transcriptDraft,
-                targetAgent = selectedAgent.name
+            report = currentReport.copy(
+                transcriptWithTokens = transcriptDraft ?: report.transcriptWithTokens
             )
         )
     }
@@ -184,27 +185,25 @@ fun ReportDetailScreen(
         AgentPromptFormatter.formatPrompt(previewData, selectedAgent)
     }
 
+    val addPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.attachGalleryPhotoToReport(data, uri)
+            onShowMessage("عکس اضافه شد و در پایان متن قرار گرفت")
+        }
+    }
+
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
         topBar = {
             TopAppBar(
-                title = {
-                    Text(
-                        text = "گزارش و پرامپت",
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
+                title = { Text("گزارش") },
                 navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("detail_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "بازگشت"
-                        )
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("detail_back_button")) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "بازگشت")
                     }
                 },
                 actions = {
@@ -215,556 +214,195 @@ fun ReportDetailScreen(
                             onBack()
                         },
                         modifier = Modifier.testTag("detail_delete_report_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = "حذف گزارش"
-                        )
-                    }
+                    ) { Icon(Icons.Outlined.DeleteOutline, contentDescription = "حذف گزارش") }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                ),
+                scrollBehavior = scrollBehavior
             )
-        },
-        bottomBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 2.dp
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Button(
-                            onClick = {
-                                ReportExporter.copyPromptToClipboard(
-                                    context = context,
-                                    label = previewData.report.title,
-                                    promptText = formattedPrompt
-                                )
-                                onShowMessage("پرامپت ${selectedAgent.displayName} کپی شد")
-                            },
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier
-                                .weight(1.2f)
-                                .height(48.dp)
-                                .testTag("detail_copy_prompt_btn")
-                        ) {
-                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.copy_prompt), maxLines = 1)
-                        }
-
-                        FilledTonalButton(
-                            onClick = {
-                                ReportExporter.sharePromptAndPhotos(context, previewData, selectedAgent)
-                                    .onFailure { onShowMessage("خطا در اشتراک‌گذاری") }
-                            },
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("detail_share_bundle_btn")
-                        ) {
-                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("اشتراک", maxLines = 1)
-                        }
-
-                        FilledTonalIconButton(
-                            onClick = {
-                                if (isExportingZip) return@FilledTonalIconButton
-                                isExportingZip = true
-                                scope.launch {
-                                    ReportExporter.exportAndShareZipBundle(
-                                        context = context,
-                                        data = previewData,
-                                        agent = selectedAgent,
-                                        includeAudio = prefs.includeAudioInZip
-                                    ).onFailure {
-                                        onShowMessage("خطا در ساخت ZIP")
-                                    }
-                                    isExportingZip = false
-                                }
-                            },
-                            enabled = !isExportingZip,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("detail_export_zip_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.FolderZip,
-                                contentDescription = stringResource(R.string.export_zip),
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-                    }
-                }
-            }
         }
     ) { innerPadding ->
         Box(
-            modifier = Modifier
+            Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .imePadding(),
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 680.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .widthIn(max = ContentMaxWidth)
+                    .fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = innerPadding.calculateTopPadding() + 4.dp,
+                    bottom = innerPadding.calculateBottomPadding() + 112.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. Target Agent Format Selector
-                item(key = "agent_switcher") {
-                    ExpressiveSegmentedPill(
-                        items = TargetAgent.entries,
-                        selectedItem = selectedAgent,
-                        labelProvider = { it.displayName },
-                        onSelect = { agent ->
-                            selectedAgent = agent
-                            viewModel.updateReport(report.copy(targetAgent = agent.name))
-                        },
-                        testTagPrefix = "agent_format"
-                    )
-                }
-
-                // 2. Clean Grouped Metadata Surface
-                item(key = "metadata") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = titleText,
-                                onValueChange = {
-                                    titleText = it
-                                    viewModel.updateReport(report.copy(title = it))
-                                },
-                                label = { Text("عنوان") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("detail_title_input")
-                            )
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ReportType.entries.forEach { t ->
-                                    val selected = report.type == t.name
-                                    FilterChip(
-                                        selected = selected,
-                                        onClick = { viewModel.updateReport(report.copy(type = t.name)) },
-                                        label = { Text(t.labelFa) },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = if (t == ReportType.BUG) Icons.Outlined.BugReport else Icons.Outlined.Lightbulb,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                        },
-                                        border = null,
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            selectedContainerColor = if (t == ReportType.BUG) {
-                                                MaterialTheme.colorScheme.secondaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.primaryContainer
-                                            }
-                                        ),
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                ReportPriority.entries.forEach { p ->
-                                    FilterChip(
-                                        selected = report.priority == p.name,
-                                        onClick = { viewModel.updateReport(report.copy(priority = p.name)) },
-                                        label = { Text(p.labelFa) },
-                                        border = null,
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer
-                                        ),
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = moduleTag,
-                                    onValueChange = {
-                                        moduleTag = it
-                                        viewModel.updateReport(report.copy(moduleTag = it.trim()))
-                                    },
-                                    label = { Text("ماژول") },
-                                    placeholder = { Text("Checkout") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                OutlinedTextField(
-                                    value = reporterName,
-                                    onValueChange = {
-                                        reporterName = it
-                                        viewModel.updateReport(report.copy(reporterName = it.trim()))
-                                    },
-                                    label = { Text("گزارش‌دهنده") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
+                item(key = "summary") {
+                    SectionCard {
+                        TitleField(draft.title) { draft = draft.copy(title = it) }
+                        ExpressiveSegmentedPill(
+                            items = ReportType.entries,
+                            selectedItem = ReportType.fromRaw(report.type),
+                            labelProvider = { it.labelFa },
+                            onSelect = { viewModel.updateReport(currentReport.copy(type = it.name)) },
+                            iconProvider = { it.icon },
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            testTagPrefix = "detail_type"
+                        )
+                        FieldLabel("اولویت")
+                        ExpressiveSegmentedPill(
+                            items = ReportPriority.entries.reversed(),
+                            selectedItem = ReportPriority.fromRaw(report.priority),
+                            labelProvider = { it.labelFa },
+                            onSelect = { viewModel.updateReport(currentReport.copy(priority = it.name)) },
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            testTagPrefix = "detail_priority"
+                        )
                     }
                 }
 
-                // 3. Optional Audio Playback Bar
                 val audioPath = report.audioFilePath
                 if (!audioPath.isNullOrBlank() && File(audioPath).exists()) {
                     item(key = "audio_bar") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(22.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primary,
-                                        shape = CircleShape,
-                                        modifier = Modifier.size(40.dp)
-                                    ) {
-                                        IconButton(
-                                            onClick = {
-                                                if (isPlayingAudio) {
-                                                    runCatching { mediaPlayer?.pause() }
-                                                    isPlayingAudio = false
-                                                } else {
-                                                    runCatching {
-                                                        mediaPlayer?.release()
-                                                        val mp = MediaPlayer().apply {
-                                                            setDataSource(audioPath)
-                                                            prepare()
-                                                            setOnCompletionListener { isPlayingAudio = false }
-                                                            start()
-                                                        }
-                                                        mediaPlayer = mp
-                                                        isPlayingAudio = true
-                                                    }.onFailure {
-                                                        onShowMessage("خطا در پخش صدا")
-                                                    }
-                                                }
-                                            }
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isPlayingAudio) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                                contentDescription = "پخش صدا",
-                                                tint = MaterialTheme.colorScheme.onPrimary
-                                            )
-                                        }
-                                    }
-                                    Column {
-                                        Text(
-                                            text = "ضبط صوتی 16kHz WAV",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                        Text(
-                                            text = AgentPromptFormatter.formatDuration(report.durationMs),
-                                            fontFamily = JetBrainsMonoFamily,
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
-                                        )
-                                    }
-                                }
-                                Icon(
-                                    imageVector = Icons.Outlined.GraphicEq,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                        }
+                        AudioBar(audioPath, report.durationMs, onShowMessage)
                     }
                 }
 
-                // 4. Inline Transcript with Smart Chips
                 item(key = "transcript") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "متن گزارش",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                TextButton(
-                                    onClick = {
-                                        if (isEditingTranscript) {
-                                            viewModel.updateReport(
-                                                report.copy(transcriptWithTokens = transcriptDraft.trim())
-                                            )
-                                        }
-                                        isEditingTranscript = !isEditingTranscript
-                                    },
-                                    modifier = Modifier.testTag("detail_toggle_edit_transcript_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = if (isEditingTranscript) Icons.Filled.Check else Icons.Outlined.Edit,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(if (isEditingTranscript) "ذخیره" else "ویرایش")
-                                }
+                    TranscriptCard(
+                        transcript = report.transcriptWithTokens,
+                        draft = transcriptDraft,
+                        photos = photos,
+                        onEdit = { transcriptDraft = report.transcriptWithTokens },
+                        onDraftChange = { transcriptDraft = it },
+                        onCancel = { transcriptDraft = null },
+                        onSave = {
+                            transcriptDraft?.let {
+                                viewModel.updateReport(currentReport.copy(transcriptWithTokens = it.trim()))
                             }
-
-                            if (isEditingTranscript) {
-                                OutlinedTextField(
-                                    value = transcriptDraft,
-                                    onValueChange = { transcriptDraft = it },
-                                    minLines = 4,
-                                    maxLines = 10,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("detail_transcript_editor")
-                                )
-                                if (photos.isNotEmpty()) {
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        items(photos, key = { "ins_${it.id}" }) { photo ->
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.primaryContainer,
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.clickable {
-                                                    transcriptDraft = "${transcriptDraft.trimEnd()} [Image #${photo.tokenIndex}] "
-                                                }
-                                            ) {
-                                                Text(
-                                                    text = "+ Image #${photo.tokenIndex}",
-                                                    fontFamily = JetBrainsMonoFamily,
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                if (transcriptDraft.isBlank()) {
-                                    Text(
-                                        text = "متنی ثبت نشده است.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                } else {
-                                    InlineTranscriptView(
-                                        transcriptWithTokens = transcriptDraft,
-                                        onTokenClick = { idx ->
-                                            inspectedPhoto = photos.firstOrNull { it.tokenIndex == idx }
-                                        }
-                                    )
-                                }
-                            }
+                            transcriptDraft = null
+                        },
+                        onOpenPhoto = { index ->
+                            inspectedPhoto = photos.firstOrNull { it.tokenIndex == index }
                         }
-                    }
+                    )
                 }
 
-                // 5. Minimalist Photo Gallery
                 item(key = "photos_gallery") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "تصاویر (${photos.size})",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 4.dp)
+                    PhotosCard(
+                        photos = photos,
+                        // Adding a photo writes to the text, which would clash with an open edit.
+                        canAdd = transcriptDraft == null,
+                        onAdd = {
+                            addPhotoLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
-                            TextButton(
-                                onClick = {
-                                    addPhotoLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
-                                modifier = Modifier.testTag("detail_add_photo_btn")
-                            ) {
-                                Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("افزودن عکس")
-                            }
-                        }
+                        },
+                        onOpen = { inspectedPhoto = it }
+                    )
+                }
 
-                        if (photos.isNotEmpty()) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(photos, key = { it.id }) { photo ->
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                        shape = RoundedCornerShape(18.dp),
-                                        modifier = Modifier
-                                            .width(140.dp)
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .clickable { inspectedPhoto = photo }
-                                    ) {
-                                        Column {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(98.dp)
-                                                    .background(TerminalSurface)
-                                            ) {
-                                                AsyncImage(
-                                                    model = File(photo.filePath),
-                                                    contentDescription = "تصویر ${photo.tokenIndex}",
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                                Surface(
-                                                    color = StudioScrim,
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    modifier = Modifier
-                                                        .align(Alignment.TopStart)
-                                                        .padding(6.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "#${photo.tokenIndex}",
-                                                        fontFamily = JetBrainsMonoFamily,
-                                                        fontSize = 10.sp,
-                                                        color = Color.White,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
-                                            Text(
-                                                text = photo.caption.ifBlank {
-                                                    photo.spokenContext.ifBlank { "افزودن توضیح…" }
-                                                },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(10.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                item(key = "metadata") {
+                    SectionCard {
+                        SectionTitle("جزئیات")
+                        OutlinedTextField(
+                            value = draft.module,
+                            onValueChange = { draft = draft.copy(module = it) },
+                            label = { Text("بخش برنامه") },
+                            placeholder = { Text("مثلاً صفحهٔ پرداخت") },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.large,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = draft.reporter,
+                            onValueChange = { draft = draft.copy(reporter = it) },
+                            label = { Text("گزارش‌دهنده") },
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.large,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
 
-                // 6. Calm Warm-Charcoal Terminal Prompt Preview
                 item(key = "prompt_preview") {
-                    Surface(
-                        color = TerminalSurface,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("detail_prompt_preview_card")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Terminal,
-                                        contentDescription = null,
-                                        tint = SoftSageAccent,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = selectedAgent.displayName,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = Color(0xFFE3E5DF)
-                                    )
-                                }
-                                Text(
-                                    text = "PROMPT.md",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 11.sp,
-                                    color = SoftSageAccent
-                                )
-                            }
-
-                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(TerminalInnerSurface)
-                                        .padding(14.dp)
-                                ) {
-                                    Text(
-                                        text = formattedPrompt,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontSize = 11.5.sp,
-                                        lineHeight = 18.sp,
-                                        color = Color(0xFFDCE0D8)
-                                    )
-                                }
-                            }
+                    PromptCard(
+                        prompt = formattedPrompt,
+                        selectedAgent = selectedAgent,
+                        onSelectAgent = {
+                            viewModel.updateReport(currentReport.copy(targetAgent = it.name))
                         }
-                    }
+                    )
                 }
+            }
 
-                item { Spacer(modifier = Modifier.height(12.dp)) }
+            HorizontalFloatingToolbar(
+                expanded = true,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+                expandedShadowElevation = 6.dp
+            ) {
+                Button(
+                    onClick = {
+                        ReportExporter.copyPromptToClipboard(
+                            context = context,
+                            label = previewData.report.title,
+                            promptText = formattedPrompt
+                        )
+                        onShowMessage("پرامپت ${selectedAgent.displayName} کپی شد")
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("detail_copy_prompt_btn")
+                ) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, Modifier.size(20.dp))
+                    Text(stringResource(R.string.copy_prompt), Modifier.padding(start = 8.dp))
+                }
+                TextButton(
+                    onClick = {
+                        ReportExporter.sharePromptAndPhotos(context, previewData, selectedAgent)
+                            .onFailure { onShowMessage("اشتراک‌گذاری باز نشد. دوباره تلاش کنید.") }
+                    },
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("detail_share_bundle_btn")
+                ) {
+                    Icon(Icons.Outlined.Share, contentDescription = null, Modifier.size(20.dp))
+                    Text("ارسال", Modifier.padding(start = 6.dp))
+                }
+                TextButton(
+                    onClick = {
+                        isExportingZip = true
+                        scope.launch {
+                            ReportExporter.exportAndShareZipBundle(
+                                context = context,
+                                data = previewData,
+                                agent = selectedAgent,
+                                includeAudio = prefs.includeAudioInZip
+                            ).onFailure { onShowMessage("فایل ZIP ساخته نشد. دوباره تلاش کنید.") }
+                            isExportingZip = false
+                        }
+                    },
+                    enabled = !isExportingZip,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("detail_export_zip_btn")
+                ) {
+                    if (isExportingZip) {
+                        LoadingIndicator(Modifier.size(24.dp))
+                    } else {
+                        Icon(Icons.Outlined.FolderZip, contentDescription = null, Modifier.size(20.dp))
+                    }
+                    Text("ZIP", Modifier.padding(start = 6.dp))
+                }
             }
         }
     }
@@ -775,15 +413,312 @@ fun ReportDetailScreen(
             onDismiss = { inspectedPhoto = null },
             onSaveCaption = { newCaption ->
                 viewModel.updatePhotoCaption(photo.id, newCaption)
-                inspectedPhoto = photo.copy(caption = newCaption)
-                onShowMessage("توضیح تصویر ذخیره شد")
+                onShowMessage("توضیح عکس ذخیره شد")
             },
             onDelete = {
-                viewModel.deletePhotoFromReport(report, photo)
+                viewModel.deletePhotoFromReport(currentReport, photo)
                 inspectedPhoto = null
-                onShowMessage("تصویر حذف شد")
+                onShowMessage("عکس حذف شد")
             }
         )
+    }
+}
+
+@Composable
+private fun SectionCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceBright,
+        shape = MaterialTheme.shapes.extraLarge,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) { content() }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleMediumEmphasized,
+        modifier = modifier.semantics { heading() }
+    )
+}
+
+@Composable
+private fun FieldLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+/** Reads as the page heading. The pencil shows it can be edited in place. */
+@Composable
+private fun TitleField(title: String, onTitleChange: (String) -> Unit) {
+    BasicTextField(
+        value = title,
+        onValueChange = onTitleChange,
+        textStyle = MaterialTheme.typography.headlineSmallEmphasized.copy(
+            color = MaterialTheme.colorScheme.onSurface,
+            textDirection = TextDirection.ContentOrRtl
+        ),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        maxLines = 4,
+        decorationBox = { field ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.weight(1f)) { field() }
+                Icon(
+                    Icons.Outlined.Edit,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp).size(20.dp)
+                )
+            }
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = "عنوان گزارش" }
+            .testTag("detail_title_input")
+    )
+}
+
+@Composable
+private fun AudioBar(audioPath: String, durationMs: Long, onShowMessage: (String) -> Unit) {
+    var isPlaying by remember { mutableStateOf(false) }
+    var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    DisposableEffect(audioPath) {
+        onDispose {
+            runCatching { player?.release() }
+            player = null
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = MaterialTheme.shapes.extraLarge,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            FilledIconButton(
+                onClick = {
+                    if (isPlaying) {
+                        runCatching { player?.pause() }
+                        isPlaying = false
+                    } else {
+                        runCatching {
+                            val current = player ?: MediaPlayer().apply {
+                                setDataSource(audioPath)
+                                prepare()
+                                setOnCompletionListener { isPlaying = false }
+                            }.also { player = it }
+                            current.start()
+                            isPlaying = true
+                        }.onFailure { onShowMessage("صدا پخش نشد") }
+                    }
+                },
+                shapes = IconButtonDefaults.shapes(),
+                modifier = Modifier.size(56.dp)
+            ) {
+                Icon(
+                    if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = if (isPlaying) "توقف پخش" else "پخش صدا",
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+            Column {
+                Text("صدای ضبط‌شده", style = MaterialTheme.typography.titleMediumEmphasized)
+                Text(durationLabel(durationMs), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TranscriptCard(
+    transcript: String,
+    draft: String?,
+    photos: List<CapturedPhotoEntity>,
+    onEdit: () -> Unit,
+    onDraftChange: (String) -> Unit,
+    onCancel: () -> Unit,
+    onSave: () -> Unit,
+    onOpenPhoto: (Int) -> Unit
+) {
+    SectionCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionTitle("متن گزارش", Modifier.weight(1f))
+            if (draft == null) {
+                TextButton(
+                    onClick = onEdit,
+                    modifier = Modifier.testTag("detail_toggle_edit_transcript_btn")
+                ) {
+                    Icon(Icons.Outlined.Edit, contentDescription = null, Modifier.size(18.dp))
+                    Text("ویرایش", Modifier.padding(start = 6.dp))
+                }
+            }
+        }
+        if (draft == null) {
+            if (transcript.isBlank()) {
+                Text(
+                    "هنوز متنی ندارد. با «ویرایش» می‌توانید بنویسید.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                InlineTranscriptView(transcriptWithTokens = transcript, onTokenClick = onOpenPhoto)
+            }
+        } else {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                minLines = 4,
+                maxLines = 10,
+                shape = MaterialTheme.shapes.large,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("detail_transcript_editor")
+            )
+            if (photos.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(photos, key = { "insert_${it.id}" }) { photo ->
+                        AssistChip(
+                            onClick = { onDraftChange("${draft.trimEnd()} [Image #${photo.tokenIndex}] ") },
+                            label = { Text("عکس ${photo.tokenIndex.toPersianDigits()}") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.AddPhotoAlternate,
+                                    contentDescription = null,
+                                    Modifier.size(18.dp)
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+            ) {
+                TextButton(onClick = onCancel) { Text("انصراف") }
+                Button(onClick = onSave) {
+                    Icon(Icons.Outlined.Check, contentDescription = null, Modifier.size(18.dp))
+                    Text("ذخیره", Modifier.padding(start = 6.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotosCard(
+    photos: List<CapturedPhotoEntity>,
+    canAdd: Boolean,
+    onAdd: () -> Unit,
+    onOpen: (CapturedPhotoEntity) -> Unit
+) {
+    SectionCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionTitle(
+                if (photos.isEmpty()) "عکس‌ها" else "عکس‌ها (${photos.size.toPersianDigits()})",
+                Modifier.weight(1f)
+            )
+            FilledTonalButton(
+                onClick = onAdd,
+                enabled = canAdd,
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                modifier = Modifier.testTag("detail_add_photo_btn")
+            ) {
+                Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = null, Modifier.size(18.dp))
+                Text("افزودن", Modifier.padding(start = 6.dp))
+            }
+        }
+        if (photos.isEmpty()) {
+            Text(
+                "این گزارش عکسی ندارد.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(photos, key = { it.id }) { photo ->
+                    Surface(
+                        onClick = { onOpen(photo) },
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = MaterialTheme.shapes.large,
+                        modifier = Modifier.width(168.dp)
+                    ) {
+                        Column {
+                            Box(Modifier.fillMaxWidth().height(124.dp)) {
+                                AsyncImage(
+                                    model = File(photo.filePath),
+                                    contentDescription = "عکس ${photo.tokenIndex.toPersianDigits()}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                PhotoIndexTag(photo.tokenIndex, Modifier.align(Alignment.BottomStart))
+                            }
+                            Text(
+                                text = photo.caption.ifBlank {
+                                    photo.spokenContext.ifBlank { "افزودن توضیح…" }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                minLines = 2,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PromptCard(
+    prompt: String,
+    selectedAgent: TargetAgent,
+    onSelectAgent: (TargetAgent) -> Unit
+) {
+    SectionCard(Modifier.testTag("detail_prompt_preview_card")) {
+        SectionTitle("پرامپت آماده")
+        ExpressiveSegmentedPill(
+            items = TargetAgent.entries,
+            selectedItem = selectedAgent,
+            labelProvider = { it.badge },
+            onSelect = onSelectAgent,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            testTagPrefix = "agent_format"
+        )
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = MaterialTheme.shapes.large,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = prompt,
+                        // Tags and paths stay left to right. Persian lines start from the right.
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            textDirection = TextDirection.ContentOrLtr,
+                            lineHeight = 20.sp
+                        ),
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -801,82 +736,65 @@ private fun PhotoInspectorDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge,
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .padding(vertical = 24.dp)
+                .padding(16.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "[Image #${photo.tokenIndex}]",
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SectionTitle("عکس ${photo.tokenIndex.toPersianDigits()}", Modifier.weight(1f))
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "بستن")
+                        Icon(Icons.Outlined.Close, contentDescription = "بستن")
                     }
                 }
-
                 AsyncImage(
                     model = File(photo.filePath),
-                    contentDescription = "نمای بزرگ تصویر ${photo.tokenIndex}",
+                    contentDescription = "نمای بزرگ عکس ${photo.tokenIndex.toPersianDigits()}",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 200.dp, max = 340.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(TerminalInnerSurface)
+                        .heightIn(min = 200.dp, max = 380.dp)
+                        .clip(MaterialTheme.shapes.large)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                 )
-
                 if (photo.spokenContext.isNotBlank()) {
                     Text(
-                        text = "جمله همزمان: ${photo.spokenContext}",
-                        style = MaterialTheme.typography.bodySmall,
+                        "هنگام عکس گفتید: «${photo.spokenContext}»",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-
                 OutlinedTextField(
                     value = captionDraft,
                     onValueChange = { captionDraft = it },
-                    label = { Text("توضیح تصویر (اختیاری)") },
-                    shape = RoundedCornerShape(16.dp),
+                    label = { Text("توضیح عکس (اختیاری)") },
+                    shape = MaterialTheme.shapes.large,
                     modifier = Modifier.fillMaxWidth()
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    TextButton(onClick = onDelete) {
-                        Icon(
-                            Icons.Outlined.DeleteOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(18.dp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(
+                        onClick = onDelete,
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("حذف", color = MaterialTheme.colorScheme.secondary)
+                    ) {
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = null, Modifier.size(18.dp))
+                        Text("حذف عکس", Modifier.padding(start = 6.dp))
                     }
                     Button(
                         onClick = {
                             onSaveCaption(captionDraft)
                             onDismiss()
-                        },
-                        shape = RoundedCornerShape(18.dp)
-                    ) {
-                        Text("ذخیره")
-                    }
+                        }
+                    ) { Text("ذخیره") }
                 }
             }
         }

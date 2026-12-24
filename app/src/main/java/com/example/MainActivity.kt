@@ -2,51 +2,38 @@ package com.example
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -83,6 +70,26 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** Lets the open page survive rotation and theme changes. */
+private val AppScreenSaver = Saver<AppScreen, String>(
+    save = { screen ->
+        when (screen) {
+            AppScreen.Reports -> "reports"
+            AppScreen.CaptureStudio -> "capture"
+            AppScreen.ModelSettings -> "settings"
+            is AppScreen.ReportDetail -> "report:${screen.reportId}"
+        }
+    },
+    restore = { saved ->
+        when {
+            saved == "capture" -> AppScreen.CaptureStudio
+            saved == "settings" -> AppScreen.ModelSettings
+            saved.startsWith("report:") -> AppScreen.ReportDetail(saved.removePrefix("report:"))
+            else -> AppScreen.Reports
+        }
+    }
+)
+
 @Composable
 private fun PromptLensApp(viewModel: PromptLensViewModel) {
     val reports by viewModel.reports.collectAsStateWithLifecycle()
@@ -90,7 +97,9 @@ private fun PromptLensApp(viewModel: PromptLensViewModel) {
     val installedModels by viewModel.installedModels.collectAsStateWithLifecycle()
     val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
 
-    var currentScreen by remember { mutableStateOf<AppScreen>(AppScreen.Reports) }
+    var currentScreen by rememberSaveable(stateSaver = AppScreenSaver) {
+        mutableStateOf<AppScreen>(AppScreen.Reports)
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -106,23 +115,79 @@ private fun PromptLensApp(viewModel: PromptLensViewModel) {
         currentScreen = AppScreen.CaptureStudio
     }
 
-    when (val screen = currentScreen) {
-        is AppScreen.CaptureStudio -> {
-            CaptureStudioScreen(
-                viewModel = viewModel,
-                onCloseDiscard = { currentScreen = AppScreen.Reports },
-                onSessionFinished = { savedReportId ->
-                    currentScreen = AppScreen.ReportDetail(savedReportId)
-                }
-            )
-        }
+    val slideSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
+    val fadeSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    // Keeps the home list's scroll position, search and filter while another page is open.
+    val pageStates = rememberSaveableStateHolder()
 
-        is AppScreen.ReportDetail -> {
-            Scaffold(
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                contentWindowInsets = WindowInsets(0, 0, 0, 0)
-            ) { _ ->
-                ReportDetailScreen(
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+    ) {
+        AnimatedContent(
+            targetState = currentScreen,
+            transitionSpec = {
+                if (targetState == AppScreen.CaptureStudio || initialState == AppScreen.CaptureStudio) {
+                    // The camera only fades: a moving live picture stutters.
+                    fadeIn(fadeSpec) togetherWith fadeOut(fadeSpec)
+                } else {
+                    // New pages arrive from the left, the forward direction in Persian.
+                    val direction = if (targetState == AppScreen.Reports) 1 else -1
+                    (slideInHorizontally(slideSpec) { direction * it / 5 } + fadeIn(fadeSpec)) togetherWith
+                        (slideOutHorizontally(slideSpec) { -direction * it / 5 } + fadeOut(fadeSpec))
+                }
+            },
+            label = "page"
+        ) { screen ->
+            when (screen) {
+                AppScreen.Reports -> pageStates.SaveableStateProvider("reports") {
+                    ReportsHomeScreen(
+                        reports = reports,
+                        installedModels = installedModels,
+                        selectedModelId = prefs.selectedModelId,
+                        defaultAgent = prefs.defaultAgent,
+                        onStartCapture = ::launchCaptureStudio,
+                        onOpenReport = { id -> currentScreen = AppScreen.ReportDetail(id) },
+                        onOpenModelHub = { currentScreen = AppScreen.ModelSettings },
+                        onDeleteReport = { id ->
+                            viewModel.deleteReport(id)
+                            showMessage("گزارش حذف شد")
+                        },
+                        onShowMessage = ::showMessage
+                    )
+                }
+
+                AppScreen.CaptureStudio -> CaptureStudioScreen(
+                    viewModel = viewModel,
+                    onCloseDiscard = { currentScreen = AppScreen.Reports },
+                    onSessionFinished = { savedReportId ->
+                        currentScreen = AppScreen.ReportDetail(savedReportId)
+                    }
+                )
+
+                AppScreen.ModelSettings -> {
+                    BackHandler { currentScreen = AppScreen.Reports }
+                    ModelSettingsScreen(
+                        preferences = prefs,
+                        installedModels = installedModels,
+                        downloadState = downloadState,
+                        onDownloadModel = viewModel::downloadModel,
+                        onCancelDownload = viewModel::cancelDownload,
+                        onDeleteModel = viewModel::deleteModel,
+                        onSelectModel = viewModel::selectModel,
+                        onSetDefaultAgent = viewModel::setDefaultAgent,
+                        onSetDefaultLanguage = viewModel::setDefaultLanguage,
+                        onSetAutoStartRecording = viewModel::setAutoStartRecording,
+                        onSetNormalizePersian = viewModel::setNormalizePersianHalfSpace,
+                        onSetIncludeAudioInZip = viewModel::setIncludeAudioInZip,
+                        onSetDynamicColor = viewModel::setUseDynamicColor,
+                        onSetDefaultReporter = viewModel::setDefaultReporterName,
+                        onBack = { currentScreen = AppScreen.Reports }
+                    )
+                }
+
+                is AppScreen.ReportDetail -> ReportDetailScreen(
                     reportId = screen.reportId,
                     viewModel = viewModel,
                     onBack = { currentScreen = AppScreen.Reports },
@@ -131,174 +196,14 @@ private fun PromptLensApp(viewModel: PromptLensViewModel) {
             }
         }
 
-        else -> {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val isWideScreen = maxWidth >= 700.dp
-
-                Scaffold(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-                    floatingActionButton = {
-                        if (!isWideScreen && currentScreen is AppScreen.Reports) {
-                            // Authentic Google Keep / Recorder Extended FAB in warm deep green
-                            ExtendedFloatingActionButton(
-                                onClick = ::launchCaptureStudio,
-                                shape = RoundedCornerShape(18.dp),
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.Videocam,
-                                        contentDescription = null
-                                    )
-                                },
-                                text = { Text(stringResource(R.string.nav_capture)) },
-                                modifier = Modifier.testTag("nav_tab_capture_cta")
-                            )
-                        }
-                    },
-                    bottomBar = {
-                        if (!isWideScreen) {
-                            // Official Material 3 NavigationBar (exact Google first-party style)
-                            NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                            ) {
-                                NavigationBarItem(
-                                    selected = currentScreen is AppScreen.Reports,
-                                    onClick = { currentScreen = AppScreen.Reports },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (currentScreen is AppScreen.Reports) Icons.Filled.Description else Icons.Outlined.Description,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    label = { Text(stringResource(R.string.nav_reports)) },
-                                    modifier = Modifier.testTag("nav_tab_reports")
-                                )
-                                NavigationBarItem(
-                                    selected = currentScreen is AppScreen.ModelSettings,
-                                    onClick = { currentScreen = AppScreen.ModelSettings },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (currentScreen is AppScreen.ModelSettings) Icons.Filled.Memory else Icons.Outlined.Memory,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    label = { Text(stringResource(R.string.nav_models)) },
-                                    modifier = Modifier.testTag("nav_tab_models")
-                                )
-                            }
-                        }
-                    }
-                ) { innerPadding ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                    ) {
-                        if (isWideScreen) {
-                            NavigationRail(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                header = {
-                                    FloatingActionButton(
-                                        onClick = ::launchCaptureStudio,
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        shape = RoundedCornerShape(18.dp),
-                                        modifier = Modifier
-                                            .padding(top = 12.dp)
-                                            .testTag("rail_capture_fab")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Videocam,
-                                            contentDescription = stringResource(R.string.nav_capture)
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.statusBarsPadding()
-                            ) {
-                                NavigationRailItem(
-                                    selected = currentScreen is AppScreen.Reports,
-                                    onClick = { currentScreen = AppScreen.Reports },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (currentScreen is AppScreen.Reports) Icons.Filled.Description else Icons.Outlined.Description,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    label = { Text(stringResource(R.string.nav_reports)) }
-                                )
-                                NavigationRailItem(
-                                    selected = currentScreen is AppScreen.ModelSettings,
-                                    onClick = { currentScreen = AppScreen.ModelSettings },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (currentScreen is AppScreen.ModelSettings) Icons.Filled.Memory else Icons.Outlined.Memory,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    label = { Text(stringResource(R.string.nav_models)) }
-                                )
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxSize()
-                        ) {
-                            AnimatedContent(
-                                targetState = currentScreen,
-                                transitionSpec = {
-                                    fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) togetherWith
-                                        fadeOut(spring(stiffness = Spring.StiffnessMediumLow))
-                                },
-                                label = "main_tab_switch"
-                            ) { tab ->
-                                when (tab) {
-                                    is AppScreen.Reports -> {
-                                        ReportsHomeScreen(
-                                            reports = reports,
-                                            installedModels = installedModels,
-                                            selectedModelId = prefs.selectedModelId,
-                                            defaultAgent = prefs.defaultAgent,
-                                            onStartCapture = ::launchCaptureStudio,
-                                            onOpenReport = { id -> currentScreen = AppScreen.ReportDetail(id) },
-                                            onOpenModelHub = { currentScreen = AppScreen.ModelSettings },
-                                            onDeleteReport = { id ->
-                                                viewModel.deleteReport(id)
-                                                showMessage("گزارش حذف شد")
-                                            },
-                                            onShowMessage = ::showMessage
-                                        )
-                                    }
-
-                                    is AppScreen.ModelSettings -> {
-                                        ModelSettingsScreen(
-                                            preferences = prefs,
-                                            installedModels = installedModels,
-                                            downloadState = downloadState,
-                                            onDownloadModel = viewModel::downloadModel,
-                                            onCancelDownload = viewModel::cancelDownload,
-                                            onDeleteModel = viewModel::deleteModel,
-                                            onSelectModel = viewModel::selectModel,
-                                            onSetDefaultAgent = viewModel::setDefaultAgent,
-                                            onSetDefaultLanguage = viewModel::setDefaultLanguage,
-                                            onSetAutoStartRecording = viewModel::setAutoStartRecording,
-                                            onSetNormalizePersian = viewModel::setNormalizePersianHalfSpace,
-                                            onSetIncludeAudioInZip = viewModel::setIncludeAudioInZip,
-                                            onSetDynamicColor = viewModel::setUseDynamicColor,
-                                            onSetDefaultReporter = viewModel::setDefaultReporterName
-                                        )
-                                    }
-
-                                    else -> Unit
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // Sits above the record button and the report toolbar, so neither gets covered.
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(bottom = 104.dp)
+        )
     }
 }

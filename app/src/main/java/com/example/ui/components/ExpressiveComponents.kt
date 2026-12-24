@@ -1,45 +1,50 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.MicOff
-import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material3.Badge
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -52,85 +57,113 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.local.ReportType
 import com.example.export.AgentPromptFormatter
 import com.example.export.TranscriptSegment
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.RecorderCrimson
-import com.example.ui.theme.SoftSageAccent
+import com.example.ui.theme.PhotoScrim
+import com.example.ui.theme.RecordingRed
+import kotlin.math.PI
 import kotlin.math.sin
 
-/**
- * Minimalist Google Recorder-inspired live audio waveform.
- */
+val ReportType.icon: ImageVector
+    get() = if (this == ReportType.BUG) Icons.Filled.BugReport else Icons.Filled.Lightbulb
+
+/** The same shape and color marks a report's type on every page. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun ReportTypeBadge(type: ReportType, modifier: Modifier = Modifier, size: Dp = 44.dp) {
+    val isBug = type == ReportType.BUG
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip((if (isBug) MaterialShapes.Cookie9Sided else MaterialShapes.Sunny).toShape())
+            .background(if (isBug) colors.tertiaryContainer else colors.primaryContainer)
+            .semantics { contentDescription = type.labelFa },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = type.icon,
+            contentDescription = null,
+            tint = if (isBug) colors.onTertiaryContainer else colors.onPrimaryContainer,
+            modifier = Modifier.size(size * 0.5f)
+        )
+    }
+}
+
+/** Live level meter. The bars stand still when nothing is being recorded. */
 @Composable
 fun ExpressiveWaveformCanvas(
     amplitude: Float,
     isActive: Boolean,
     modifier: Modifier = Modifier,
-    activeColor: Color = SoftSageAccent,
-    inactiveColor: Color = Color.White.copy(alpha = 0.25f),
-    barCount: Int = 28
+    activeColor: Color = MaterialTheme.colorScheme.primary,
+    inactiveColor: Color = MaterialTheme.colorScheme.outlineVariant
 ) {
-    val smoothAmp by animateFloatAsState(
-        targetValue = if (isActive) amplitude.coerceIn(0.12f, 1f) else 0.08f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-        label = "wave_amp"
+    val level by animateFloatAsState(
+        targetValue = if (isActive) amplitude.coerceIn(0.12f, 1f) else 0f,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "wave_level"
     )
-    val infinite = rememberInfiniteTransition(label = "wave_phase")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (Math.PI * 2.0).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wave_shift"
-    )
+    val phase = if (isActive) {
+        val transition = rememberInfiniteTransition(label = "wave")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (PI * 2).toFloat(),
+            animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
+            label = "wave_phase"
+        )
+    } else {
+        null
+    }
 
     Canvas(modifier = modifier) {
-        val totalWidth = size.width
-        val totalHeight = size.height
-        val spacing = totalWidth / barCount
-        val barWidth = (spacing * 0.42f).coerceIn(2.5f, 6f)
-        val centerY = totalHeight / 2f
-        val barColor = if (isActive) activeColor else inactiveColor
-
-        for (i in 0 until barCount) {
-            val normPos = i.toFloat() / (barCount - 1).coerceAtLeast(1)
-            val envelope = sin(normPos * Math.PI).toFloat().coerceIn(0.2f, 1f)
-            val wave = if (isActive) {
-                (0.55f + 0.45f * sin(phase + i * 0.5f)).coerceIn(0.22f, 1f)
-            } else {
-                0.18f
-            }
-            val barHeight = (totalHeight * 0.84f * smoothAmp * envelope * wave)
-                .coerceAtLeast(totalHeight * 0.14f)
-            val x = i * spacing + (spacing - barWidth) / 2f
+        val barWidth = 4.dp.toPx()
+        val step = 8.dp.toPx()
+        val count = (size.width / step).toInt().coerceAtLeast(1)
+        val inset = (size.width - (count * step - (step - barWidth))) / 2f
+        for (i in 0 until count) {
+            val envelope = sin((i + 0.5f) / count * PI).toFloat()
+            val wave = phase?.let { 0.6f + 0.4f * sin(it.value + i * 0.7f) } ?: 0f
+            val height = (size.height * level * envelope * wave).coerceIn(barWidth, size.height)
             drawRoundRect(
-                color = barColor,
-                topLeft = Offset(x, centerY - barHeight / 2f),
-                size = Size(barWidth, barHeight),
-                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                color = if (isActive) activeColor else inactiveColor,
+                topLeft = Offset(inset + i * step, (size.height - height) / 2f),
+                size = Size(barWidth, height),
+                cornerRadius = CornerRadius(barWidth / 2f)
             )
         }
     }
 }
 
 /**
- * Unified Pixel-inspired capture pill housing the raised circular camera shutter button
- * (with top-left photo counter badge) right next to the manual microphone toggle button.
+ * The recorder's two main actions in one pill: photo on the left, microphone on the right.
+ * Both buttons change shape as well as color, so their state doesn't depend on color alone.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun CaptureShutterMicDock(
     isRecording: Boolean,
@@ -141,150 +174,117 @@ fun CaptureShutterMicDock(
     onMicToggleClick: () -> Unit,
     captureContentDesc: String,
     micContentDesc: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isMicLoading: Boolean = false
 ) {
-    val shutterInteraction = remember { MutableInteractionSource() }
-    val shutterPressed by shutterInteraction.collectIsPressedAsState()
-    val micInteraction = remember { MutableInteractionSource() }
-    val micPressed by micInteraction.collectIsPressedAsState()
-
-    val shutterScale by animateFloatAsState(
-        targetValue = if (shutterPressed) 0.91f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
-        label = "shutter_scale"
-    )
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val shutterSource = remember { MutableInteractionSource() }
+    val shutterPressed by shutterSource.collectIsPressedAsState()
     val shutterCorner by animateDpAsState(
-        targetValue = if (shutterPressed || isCapturing) 22.dp else 32.dp,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
-        label = "shutter_morph"
+        targetValue = if (shutterPressed || isCapturing) 20.dp else 36.dp,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "shutter_corner"
+    )
+    val micSource = remember { MutableInteractionSource() }
+    val micPressed by micSource.collectIsPressedAsState()
+    val micCorner by animateDpAsState(
+        targetValue = if (micPressed || isRecording) 22.dp else 36.dp,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "mic_corner"
+    )
+    val micContainer by animateColorAsState(
+        targetValue = if (isRecording) RecordingRed else colors.primaryContainer,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "mic_container"
+    )
+    val halo by animateFloatAsState(
+        targetValue = if (isRecording) 1f + audioAmplitude.coerceIn(0f, 1f) * 0.16f else 1f,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "mic_halo"
     )
 
-    val micScale by animateFloatAsState(
-        targetValue = if (micPressed) 0.92f else 1f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
-        label = "mic_scale"
-    )
-    val micContainerColor by animateColorAsState(
-        targetValue = if (isRecording) RecorderCrimson else Color.Transparent,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "mic_bg"
-    )
-    val micIconTint by animateColorAsState(
-        targetValue = if (isRecording) Color.White else Color(0xFF1A1C19),
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "mic_tint"
-    )
-    val pulseScale by animateFloatAsState(
-        targetValue = if (isRecording) (1f + audioAmplitude.coerceIn(0f, 1f) * 0.12f) else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
-        label = "mic_pulse"
-    )
-
-    // Keep visual left/right consistent with the reference pill: shutter on left, mic on right.
+    // The shutter stays on the left in right-to-left layouts too, as on a physical camera.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Box(
-            modifier = modifier,
-            contentAlignment = Alignment.Center
+        Surface(
+            color = colors.surfaceContainerHighest,
+            shape = CircleShape,
+            modifier = modifier
         ) {
-            Surface(
-                color = Color(0xFFE3E4E0),
-                shape = CircleShape,
-                shadowElevation = 6.dp,
-                modifier = Modifier.height(74.dp)
+            Row(
+                modifier = Modifier.padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // Left: Raised pure-white circular Camera Shutter button
+                Box {
                     Surface(
+                        onClick = onCaptureClick,
                         color = Color.White,
+                        contentColor = Color(0xFF1B1C18),
                         shape = RoundedCornerShape(shutterCorner),
-                        shadowElevation = 4.dp,
+                        interactionSource = shutterSource,
                         modifier = Modifier
-                            .size(64.dp)
-                            .scale(shutterScale)
+                            .size(72.dp)
                             .testTag("capture_shutter_button")
-                            .semantics { contentDescription = captureContentDesc }
-                            .clickable(
-                                interactionSource = shutterInteraction,
-                                indication = null,
-                                role = Role.Button,
-                                onClick = onCaptureClick
-                            )
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = captureContentDesc
+                            }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Outlined.PhotoCamera,
-                                contentDescription = null,
-                                tint = Color(0xFF1A1C19),
-                                modifier = Modifier.size(26.dp)
-                            )
+                            Icon(Icons.Filled.PhotoCamera, null, Modifier.size(30.dp))
                         }
                     }
-
-                    // Right: Manual Microphone toggle button inside the same pill
-                    Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .testTag("studio_mic_toggle_btn")
-                            .semantics { contentDescription = micContentDesc }
-                            .clickable(
-                                interactionSource = micInteraction,
-                                indication = null,
-                                role = Role.Button,
-                                onClick = onMicToggleClick
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (isRecording) {
-                            Box(
-                                modifier = Modifier
-                                    .size(60.dp)
-                                    .scale(pulseScale)
-                                    .clip(CircleShape)
-                                    .background(RecorderCrimson.copy(alpha = 0.22f))
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .scale(micScale)
-                                .clip(CircleShape)
-                                .background(micContainerColor),
-                            contentAlignment = Alignment.Center
+                    if (photoCount > 0) {
+                        Badge(
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
+                            modifier = Modifier.align(Alignment.TopEnd)
                         ) {
-                            Icon(
-                                imageVector = if (isRecording) Icons.Outlined.Mic else Icons.Outlined.MicOff,
-                                contentDescription = null,
-                                tint = micIconTint,
-                                modifier = Modifier.size(25.dp)
-                            )
+                            Text(photoCount.toPersianDigits(), Modifier.padding(horizontal = 2.dp))
                         }
                     }
                 }
-            }
 
-            // Top-left photo count badge anchored over the shutter circle
-            if (photoCount > 0) {
-                Surface(
-                    color = RecorderCrimson,
-                    contentColor = Color.White,
-                    shape = CircleShape,
-                    shadowElevation = 2.dp,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .offset(x = (-2).dp, y = (-3).dp)
-                        .size(24.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "$photoCount",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp
+                Box(contentAlignment = Alignment.Center) {
+                    if (isRecording) {
+                        Box(
+                            Modifier
+                                .size(72.dp)
+                                .scale(halo)
+                                .background(
+                                    RecordingRed.copy(alpha = 0.32f),
+                                    RoundedCornerShape(micCorner)
+                                )
                         )
+                    }
+                    Surface(
+                        onClick = onMicToggleClick,
+                        color = micContainer,
+                        contentColor = if (isRecording) Color.White else colors.onPrimaryContainer,
+                        shape = RoundedCornerShape(micCorner),
+                        interactionSource = micSource,
+                        modifier = Modifier
+                            .size(72.dp)
+                            .testTag("studio_mic_toggle_btn")
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = micContentDesc
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isMicLoading) {
+                                LoadingIndicator(
+                                    color = if (isRecording) Color.White else colors.onPrimaryContainer,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                            } else {
+                                Icon(
+                                    if (isRecording) Icons.Filled.Stop else Icons.Filled.Mic,
+                                    null,
+                                    Modifier.size(30.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -293,89 +293,144 @@ fun CaptureShutterMicDock(
 }
 
 /**
- * Renders spoken transcript with Google Docs/Keep style inline smart chips for [Image #N].
+ * Transcript with each `[Image #N]` shown as a chip inside the running text, so a photo stays
+ * next to the words it belongs to when lines wrap.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InlineTranscriptView(
     transcriptWithTokens: String,
+    modifier: Modifier = Modifier,
     partialText: String = "",
     onTokenClick: ((Int) -> Unit)? = null,
     textColor: Color = MaterialTheme.colorScheme.onSurface,
     tokenContainerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     tokenContentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
-    modifier: Modifier = Modifier
+    style: TextStyle = MaterialTheme.typography.bodyLarge,
+    textAlign: TextAlign? = null,
+    maxLines: Int = Int.MAX_VALUE
 ) {
     val segments = remember(transcriptWithTokens) {
         AgentPromptFormatter.parseSegments(transcriptWithTokens)
     }
-
-    FlowRow(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        segments.forEach { segment ->
-            when (segment) {
-                is TranscriptSegment.PlainText -> {
-                    val words = segment.text.trim()
-                    if (words.isNotEmpty()) {
-                        Text(
-                            text = words,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = textColor
-                        )
-                    }
+    val text = remember(segments, partialText, textColor) {
+        buildAnnotatedString {
+            segments.forEach { segment ->
+                when (segment) {
+                    is TranscriptSegment.PlainText -> append(segment.text)
+                    is TranscriptSegment.ImageToken ->
+                        appendInlineContent("${segment.tokenIndex}", "[Image #${segment.tokenIndex}]")
                 }
-
-                is TranscriptSegment.ImageToken -> {
-                    Surface(
-                        color = tokenContainerColor,
-                        contentColor = tokenContentColor,
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.then(
-                            if (onTokenClick != null) {
-                                Modifier.clickable { onTokenClick(segment.tokenIndex) }
-                            } else {
-                                Modifier
-                            }
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.PhotoCamera,
-                                contentDescription = null,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Image #${segment.tokenIndex}",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
+            }
+            if (partialText.isNotBlank()) {
+                if (length > 0) append(' ')
+                withStyle(SpanStyle(color = textColor.copy(alpha = 0.64f))) { append(partialText) }
+            }
+        }
+    }
+    val density = LocalDensity.current
+    val chips = segments.filterIsInstance<TranscriptSegment.ImageToken>()
+        .map { it.tokenIndex }
+        .distinct()
+        .associate { index ->
+            "$index" to InlineTextContent(
+                // Sized from the label in dp. Android enlarges big sp values less than small ones,
+                // so a width given directly in sp would cut the label at large text sizes.
+                with(density) {
+                    val letterWidth = ChipTextSize.toDp() * 0.62f
+                    Placeholder(
+                        width = (letterWidth * "Image #$index".length + 36.dp).toSp(),
+                        height = (ChipTextSize.toDp() + 13.dp).toSp(),
+                        placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                    )
                 }
+            ) {
+                TokenChip(
+                    index = index,
+                    containerColor = tokenContainerColor,
+                    contentColor = tokenContentColor,
+                    onClick = onTokenClick?.let { click -> { click(index) } }
+                )
             }
         }
 
-        if (partialText.isNotBlank()) {
+    Text(
+        text = text,
+        inlineContent = chips,
+        style = style.copy(textDirection = TextDirection.ContentOrRtl),
+        color = textColor,
+        textAlign = textAlign,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.fillMaxWidth()
+    )
+}
+
+private val ChipTextSize = 11.sp
+
+@Composable
+private fun TokenChip(
+    index: Int,
+    containerColor: Color,
+    contentColor: Color,
+    onClick: (() -> Unit)?
+) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 2.dp)
+                .clip(CircleShape)
+                .background(containerColor)
+                .then(
+                    if (onClick != null) {
+                        Modifier.clickable(
+                            onClickLabel = "نمایش تصویر",
+                            role = Role.Button,
+                            onClick = onClick
+                        )
+                    } else {
+                        Modifier
+                    }
+                ),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Outlined.Image, null, Modifier.size(14.dp), tint = contentColor)
             Text(
-                text = partialText,
-                style = MaterialTheme.typography.bodyMedium,
-                color = textColor.copy(alpha = 0.58f)
+                text = "Image #$index",
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = ChipTextSize,
+                lineHeight = 14.sp,
+                maxLines = 1,
+                softWrap = false,
+                color = contentColor
             )
         }
     }
 }
 
-/**
- * Clean Material 3 tonal segmented pill selector (Google Settings / Calendar style).
- */
+/** Number shown on a photo, matching its `[Image #N]` reference. */
+@Composable
+fun PhotoIndexTag(index: Int, modifier: Modifier = Modifier) {
+    Surface(
+        color = PhotoScrim,
+        contentColor = Color.White,
+        shape = CircleShape,
+        modifier = modifier.padding(4.dp)
+    ) {
+        Text(
+            text = "#$index",
+            fontFamily = JetBrainsMonoFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+/** Material 3 connected button group for picking one of a few options. */
 @Composable
 fun <T> ExpressiveSegmentedPill(
     items: List<T>,
@@ -383,56 +438,41 @@ fun <T> ExpressiveSegmentedPill(
     labelProvider: (T) -> String,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    activeContainerColor: Color = MaterialTheme.colorScheme.primaryContainer,
-    activeContentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
-    inactiveContentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    minHeight: Dp = 42.dp,
+    iconProvider: ((T) -> ImageVector)? = null,
+    /** On a bright card pass `surfaceContainer`; the default would vanish there in dark mode. */
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHighest,
     testTagPrefix: String = "segment"
 ) {
-    Surface(
-        color = containerColor,
-        shape = RoundedCornerShape(22.dp),
-        modifier = modifier
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
     ) {
-        Row(
-            modifier = Modifier.padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            items.forEachIndexed { index, item ->
-                val isSelected = item == selectedItem
-                val bg by animateColorAsState(
-                    targetValue = if (isSelected) activeContainerColor else Color.Transparent,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "seg_bg"
-                )
-                val fg by animateColorAsState(
-                    targetValue = if (isSelected) activeContentColor else inactiveContentColor,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "seg_fg"
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = minHeight)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(bg)
-                        .clickable { onSelect(item) }
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
-                        .testTag("${testTagPrefix}_$index"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = labelProvider(item),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                        ),
-                        color = fg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+        items.forEachIndexed { index, item ->
+            val label = labelProvider(item)
+            ToggleButton(
+                checked = item == selectedItem,
+                onCheckedChange = { onSelect(item) },
+                shapes = when (index) {
+                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                    items.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                },
+                colors = ToggleButtonDefaults.colors(
+                    containerColor = containerColor,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp),
+                modifier = Modifier
+                    // Longer labels get more room, so none is cut on a narrow phone.
+                    .weight(6f + label.length)
+                    .semantics { role = Role.RadioButton }
+                    .testTag("${testTagPrefix}_$index")
+            ) {
+                if (iconProvider != null) {
+                    Icon(iconProvider(item), null, Modifier.size(18.dp))
+                    Box(Modifier.size(6.dp))
                 }
+                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
