@@ -1,0 +1,185 @@
+name: Android release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build optimized APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: 'platform-tools platforms;android-37.1 build-tools;36.0.0'
+          log-accepted-android-sdk-licenses: false
+
+      - name: Resolve release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+              echo "::error::Use a version tag such as v1.0.0"; exit 1
+            fi
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::Release tags must point to main history"; exit 1; }
+            major=${BASH_REMATCH[1]}
+            minor=${BASH_REMATCH[2]}
+            patch=${BASH_REMATCH[3]}
+            code=$(( 1 + major * 1000000 + minor * 1000 + patch ))
+            (( code <= 2100000000 )) || exit 1
+            echo "CI_VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+            echo "CI_VERSION_CODE=$code" >> "$GITHUB_ENV"
+            echo "APK_BASENAME=PromptLens-$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          else
+            echo "APK_BASENAME=PromptLens-release" >> "$GITHUB_ENV"
+          fi
+
+      - name: Generate disposable debug key for tests
+        run: |
+          keytool -genkeypair -noprompt -keystore debug.keystore -storetype JKS \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 30 \
+            -dname 'CN=Android Debug' -storepass android -keypass android
+
+      - name: Test and assemble release (R8 + resource shrinking + ABI splits)
+        env:
+          CI_ABI_SPLITS: 'true'
+        run: ./gradlew --no-daemon --no-configuration-cache :app:testDebugUnitTest :app:assembleRelease
+
+      - name: Sign and verify APKs
+        id: package
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_B64: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_B64 || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY_ALIAS || '' }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          test -s app/build/outputs/mapping/release/mapping.txt
+          apks=(app/build/outputs/apk/release/app-*-release-unsigned.apk)
+          if (( ${#apks[@]} == 0 )); then
+            apks=(app/build/outputs/apk/release/app-release-unsigned.apk)
+          fi
+          (( ${#apks[@]} > 0 )) || { echo "::error::No release APKs found"; exit 1; }
+          mkdir -p dist
+
+          if [[ -z "${ANDROID_KEYSTORE_B64:-}" || -z "${ANDROID_KEYSTORE_PASSWORD:-}" ]]; then
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              echo "::error::Release signing secrets are missing"; exit 1
+            fi
+            for apk in "${apks[@]}"; do
+              test -s "$apk"
+              base=$(basename "$apk")
+              if [[ "$base" =~ ^app-(.+)-release-unsigned\.apk$ ]]; then
+                out="dist/${APK_BASENAME}-${BASH_REMATCH[1]}-unsigned.apk"
+              else
+                out="dist/${APK_BASENAME}-unsigned.apk"
+              fi
+              cp "$apk" "$out"
+            done
+            echo "No signing secrets (or PR build): unsigned artifact(s) only" >> "$GITHUB_STEP_SUMMARY"
+          else
+            umask 077
+            key="$RUNNER_TEMP/promptlens-upload.jks"
+            aligned="$RUNNER_TEMP/promptlens-aligned.apk"
+            trap 'rm -f "$key" "$aligned"' EXIT
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$key"
+            alias_args=()
+            if [[ -n "${ANDROID_KEY_ALIAS:-}" ]]; then
+              alias_args=(--ks-key-alias "$ANDROID_KEY_ALIAS")
+            fi
+            for apk in "${apks[@]}"; do
+              test -s "$apk"
+              base=$(basename "$apk")
+              if [[ "$base" =~ ^app-(.+)-release-unsigned\.apk$ ]]; then
+                out="dist/${APK_BASENAME}-${BASH_REMATCH[1]}.apk"
+              else
+                out="dist/${APK_BASENAME}.apk"
+              fi
+              "$tools/zipalign" -f -P 16 4 "$apk" "$aligned"
+              "$tools/apksigner" sign --ks "$key" "${alias_args[@]}" \
+                --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEYSTORE_PASSWORD \
+                --out "$out" "$aligned"
+              "$tools/apksigner" verify --verbose --print-certs "$out"
+              "$tools/zipalign" -c -P 16 4 "$out"
+            done
+            echo "Signed and verified ${#apks[@]} release APK(s)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          {
+            echo ""
+            echo "### Release APKs"
+            ls -lh dist/*.apk
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: promptlens-apk
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: promptlens-r8-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish tagged release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: promptlens-apk
+          path: dist
+      - name: Publish APKs and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tag="$GITHUB_REF_NAME"
+          apks=(dist/PromptLens-"$tag"*.apk)
+          (( ${#apks[@]} > 0 )) || { echo "::error::No signed APKs found for $tag"; exit 1; }
+          for apk in "${apks[@]}"; do
+            [[ "$apk" != *-unsigned.apk ]] || { echo "::error::Refusing to publish unsigned APK: $apk"; exit 1; }
+            test -s "$apk"
+          done
+          test -s dist/SHA256SUMS.txt
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::notice::Release already exists; leaving existing assets unchanged"
+          else
+            gh release create "$tag" "${apks[@]}" dist/SHA256SUMS.txt --verify-tag --generate-notes --title "PromptLens $tag"
+          fi
