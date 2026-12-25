@@ -19,3 +19,7 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# sherpa-onnx ships an empty consumer proguard.txt while libsherpa-onnx-jni.so
+# looks up classes, fields, and constructors in com.k2fsa.sherpa.onnx via JNI.
+-keep class com.k2fsa.sherpa.onnx.** { *; }

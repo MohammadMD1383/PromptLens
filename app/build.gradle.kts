@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.promptlens.k7v4mx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = System.getenv("CI_VERSION_CODE")?.toIntOrNull() ?: 1
+    versionName = System.getenv("CI_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -43,16 +43,31 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
-      signingConfig = signingConfigs.getByName("release")
+      // The CI builds unsigned and signs separately without exposing secrets to Gradle.
+      signingConfig = if (System.getenv("STORE_PASSWORD") != null && System.getenv("KEY_PASSWORD") != null) {
+        signingConfigs.getByName("release")
+      } else null
     }
     debug {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
+    }
+  }
+
+  if (System.getenv("CI_ABI_SPLITS") == "true") {
+    splits {
+      abi {
+        isEnable = true
+        reset()
+        include("arm64-v8a", "armeabi-v7a", "x86_64")
+        isUniversalApk = true
+      }
     }
   }
   compileOptions {
